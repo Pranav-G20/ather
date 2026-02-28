@@ -1,0 +1,9 @@
+{
+  "source_directories": [
+    "backend/src"
+  ],
+  "search_path": [
+    "backend",
+    ".venv/Lib/site-packages"
+  ]
+}
