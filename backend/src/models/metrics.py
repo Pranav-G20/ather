@@ -7,6 +7,18 @@ from sqlalchemy.orm import declarative_base
 
 Base = declarative_base()
 
+# Canonical ResourceMetric.health_status vocabulary. Ownership of updates:
+#   - water_usage rows -> WaterIntelligenceEngine
+#   - every other resource type -> ScoringEngine
+# Legacy rows may still hold 'stable'; readers treat anything that is not an
+# anomaly status as healthy.
+HEALTH_OPTIMAL = 'optimal'
+HEALTH_WARNING = 'warning'
+HEALTH_CRITICAL = 'critical'
+HEALTH_STATUSES = (HEALTH_OPTIMAL, HEALTH_WARNING, HEALTH_CRITICAL)
+ANOMALY_STATUSES = (HEALTH_WARNING, HEALTH_CRITICAL)
+WATER_RESOURCE_TYPE = 'water_usage'
+
 class ResourceMetric(Base):
     """
     Core resource telemetry model (Water, Energy, etc.) with ML fields.
@@ -19,7 +31,7 @@ class ResourceMetric(Base):
     region = Column(String, index=True)
     utilization_percentage = Column(Float, default=0.0)
     cost_per_unit = Column(Float, default=0.0)
-    health_status = Column(String, default='stable')
+    health_status = Column(String, default=HEALTH_OPTIMAL)
 
     # ML Explainability Fields (Specifically added for Water/Advanced metrics)
     ml_confidence_score = Column(Float, default=1.0)  # 0.0 to 1.0 probability

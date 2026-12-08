@@ -1,9 +1,10 @@
 """
 Pydantic schemas for data validation and API response serialization.
 """
+import json
 from datetime import datetime
 from typing import List, Optional
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 
 class ResourceMetricBase(BaseModel):
     """Base schema for resource metrics."""
@@ -29,11 +30,17 @@ class ResourceMetric(ResourceMetricBase):
         from_attributes = True
 
 class AnalyticsSummary(BaseModel):
-    """Schema for analytics summary data."""
+    """
+    Schema for analytics summary data.
+
+    Mirrors what services.ai_engine.get_analytics_summary() returns, which is also
+    the `summary` object served by /api/v1/stream.
+    """
     total_metrics: int
     average_utilization: float
-    critical_alerts: int
-    predicted_trend: str
+    health_index: int
+    active_alerts_count: int
+    status: str
 
 class SimulationRequest(BaseModel):
     """Schema for a data simulation request."""
@@ -47,6 +54,20 @@ class GamificationProfileOut(BaseModel):
     current_streak_days: int
     level: int
     badges: List[str]
+
+    @field_validator("badges", mode="before")
+    @classmethod
+    def _parse_badges(cls, value):
+        """badges is stored in the DB as a JSON-encoded string (e.g. '["Early Adopter"]')."""
+        if value is None:
+            return []
+        if isinstance(value, str):
+            try:
+                parsed = json.loads(value)
+            except ValueError:
+                return []
+            return parsed if isinstance(parsed, list) else []
+        return value
 
     class Config:
         """Pydantic config."""

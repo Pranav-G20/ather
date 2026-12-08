@@ -1,6 +1,9 @@
 import numpy as np
 from sqlalchemy.orm import Session
-from src.models.metrics import ResourceMetric
+from src.models.metrics import (
+    ResourceMetric, HEALTH_OPTIMAL, HEALTH_WARNING, HEALTH_CRITICAL, WATER_RESOURCE_TYPE,
+)
+from src import settings
 from sklearn.ensemble import IsolationForest
 import pandas as pd
 from datetime import timedelta
@@ -16,10 +19,14 @@ class WaterIntelligenceEngine:
         Combines ML (Isolation Forest) with Statistical bounds.
         Assigns confidence scores and textual explainability to the metrics.
         """
-        # Fetch water telemetry
+        # Fetch the most recent water telemetry only (bounded work as data grows),
+        # then restore chronological order for the rolling statistics.
         water_metrics = db.query(ResourceMetric).filter(
-            ResourceMetric.resource_type == 'water_usage'
-        ).order_by(ResourceMetric.timestamp.asc()).all()
+            ResourceMetric.resource_type == WATER_RESOURCE_TYPE
+        ).order_by(ResourceMetric.timestamp.desc(), ResourceMetric.id.desc()).limit(
+            settings.ANALYSIS_WINDOW_ROWS
+        ).all()
+        water_metrics.reverse()
         
         if len(water_metrics) < 24:
             return # Need at least a day of data
@@ -65,7 +72,7 @@ class WaterIntelligenceEngine:
             # Logic: Combine ML prediction with Stats
             if ml_pred == -1 or stat_z_score > 3.0:
                 # Anomaly detected
-                metric.health_status = 'critical' if stat_z_score > 4.0 else 'warning'
+                metric.health_status = HEALTH_CRITICAL if stat_z_score > 4.0 else HEALTH_WARNING
                 
                 # Confidence Score (0.0 to 1.0) representing certainty of the leak/burst
                 # High Z-score OR highly negative ML decision score increases confidence
@@ -84,7 +91,7 @@ class WaterIntelligenceEngine:
                     metric.ml_explainability = "Minor Leak / Sensor Noise: Variance detected but within statistical recovery limits."
             else:
                 # Normal state
-                metric.health_status = 'optimal'
+                metric.health_status = HEALTH_OPTIMAL
                 metric.ml_confidence_score = 0.95 # Highly confident it's normal
                 metric.ml_explainability = "Usage aligns with expected daily/weekly behavioral trends."
                 

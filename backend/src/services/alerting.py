@@ -8,6 +8,8 @@ from src.services.ai_engine import ScoringEngine
 from src.services.water_intelligence import WaterIntelligenceEngine
 from src.services.electricity_intelligence import ElectricityIntelligenceEngine
 from src.services.alert_engine import IntelligentAlertEngine
+from src.services.retention import purge_old_telemetry
+from src import settings
 
 def alert_daemon():
     """
@@ -19,6 +21,9 @@ def alert_daemon():
     electric_scorer = ElectricityIntelligenceEngine()
     intelligent_alert_engine = IntelligentAlertEngine()
 
+    # Retention never runs at startup: the first purge happens one interval after launch.
+    last_purge = time.monotonic()
+
     while True:
         db = SessionLocal()
         try:
@@ -29,6 +34,12 @@ def alert_daemon():
 
             # 2. Process metrics to generate explainable Alert objects
             intelligent_alert_engine.process_telemetry_for_alerts(db)
+
+            # 3. Periodic cleanup. Runs in this same thread, after scoring, so it can
+            #    never overlap with the engines that read the same tables.
+            if time.monotonic() - last_purge >= settings.RETENTION_INTERVAL_SECONDS:
+                purge_old_telemetry(db, pause_seconds=0.05)
+                last_purge = time.monotonic()
 
         except Exception as e:
             # Log the exception specifically for the daemon to avoid silent failures

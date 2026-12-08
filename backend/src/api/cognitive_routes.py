@@ -1,12 +1,12 @@
 """
 API routes for cognitive data processing and user gamification profiles.
 """
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 from src.database import get_db
 from src.services.cognitive_engine import CognitiveEngine
 from src.models.schemas import GamificationProfileOut, RecommendationOut
-from src.models.metrics import Recommendation
+from src.models.metrics import Recommendation, UserGamificationProfile
 
 router = APIRouter()
 engine = CognitiveEngine()
@@ -21,6 +21,12 @@ def get_recommendations(db: Session = Depends(get_db)):
 @router.get("/profile/{user_id}", response_model=GamificationProfileOut)
 def get_user_profile(user_id: str, db: Session = Depends(get_db)):
     """Fetches a user's gamified profile, streaks, and current level."""
+    exists = db.query(UserGamificationProfile.id).filter(
+        UserGamificationProfile.user_id == user_id
+    ).first()
+    if exists is None:
+        # Reading a profile must not create one as a side effect.
+        raise HTTPException(status_code=404, detail=f"Profile '{user_id}' not found")
     return engine.evaluate_user_behavior(db, user_id)
 
 

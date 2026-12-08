@@ -1,7 +1,7 @@
 from sqlalchemy.orm import Session
 from datetime import datetime, timedelta
 import random
-from src.models.metrics import ResourceMetric, DeviceEnergyFingerprint, SmartWasteBin, UserGamificationProfile, Alert, SustainabilityReward
+from src.models.metrics import HEALTH_OPTIMAL, HEALTH_CRITICAL, ResourceMetric, DeviceEnergyFingerprint, SmartWasteBin, UserGamificationProfile, Alert, SustainabilityReward
 
 class DataSeeder:
     """Generates realistic historical and initial state data for live demos."""
@@ -50,9 +50,9 @@ class DataSeeder:
                 # Add a simulated peak/anomaly in history
                 if i == 40 and region == "Section-A":
                     util = 85.0
-                    status = 'critical'
+                    status = HEALTH_CRITICAL
                 else:
-                    status = 'stable'
+                    status = HEALTH_OPTIMAL
                 
                 m = ResourceMetric(
                     timestamp=ts,

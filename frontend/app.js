@@ -20,6 +20,35 @@ const CONFIG = {
     BASE_URL: 'http://localhost:8000'
 };
 
+// --- Safe DOM helpers ---
+// API-provided strings must never be parsed as HTML. Build nodes with these helpers
+// (createElement + textContent); only static, trusted markup may be passed as `style`/`class`.
+function h(tag, props = {}, ...children) {
+    const node = document.createElement(tag);
+    for (const [key, value] of Object.entries(props)) {
+        if (value === undefined || value === null || value === false) continue;
+        if (key === 'class') node.className = value;
+        else if (key === 'style') node.style.cssText = value;
+        else if (key.startsWith('on') && typeof value === 'function') node.addEventListener(key.slice(2), value);
+        else node.setAttribute(key, value);
+    }
+    for (const child of children.flat()) {
+        if (child === null || child === undefined || child === false) continue;
+        node.appendChild(child instanceof Node ? child : document.createTextNode(String(child)));
+    }
+    return node;
+}
+
+// Numbers from the API go into inline styles / handlers, so coerce them.
+function safeNumber(value, fallback = 0) {
+    const n = Number(value);
+    return Number.isFinite(n) ? n : fallback;
+}
+
+// A metric counts as an anomaly only when flagged warning/critical; any other status
+// ('optimal', or legacy 'stable') is healthy.
+const ANOMALY_STATUSES = ['warning', 'critical'];
+
 // --- 1. View Management (SPA) ---
 function showPage(pageId) {
     console.log("Showing page:", pageId);
@@ -310,10 +339,10 @@ async function fetchStreamAndUpdateDashboard() {
         const metrics = data.metrics;
 
         // Update Overview KPIs
-        renderAnomaliesTable(metrics.filter(m => m.health_status !== 'stable'));
+        renderAnomaliesTable(metrics.filter(m => ANOMALY_STATUSES.includes(m.health_status)));
         updateLatencyChart(metrics);
 
-        const healthyCount = metrics.filter(m => m.health_status === 'stable').length;
+        const healthyCount = metrics.filter(m => !ANOMALY_STATUSES.includes(m.health_status)).length;
         const total = metrics.length || 1;
         document.getElementById('kpi-health').textContent = Math.round((healthyCount / total) * 100) + '%';
 
@@ -360,21 +389,18 @@ async function fetchLogisticsAndUpdate() {
         document.getElementById('kpi-route-ai-cost').textContent = '$ ' + data.route_optimization.after_ai.fuel_cost.toFixed(2);
 
         const tbody = document.getElementById('logisticsTableBody');
-        tbody.innerHTML = '';
+        tbody.replaceChildren();
         data.active_bins.forEach(bin => {
-            const tr = document.createElement('tr');
-            tr.style.height = '50px';
-            const action = bin.requires_pickup ? '<span class="text-red">DISPATCH</span>' : '<span class="text-green">STABLE</span>';
-            tr.innerHTML = `
-                <td style="padding: 8px;">${bin.region}</td>
-                <td>${bin.category}</td>
-                <td>
-                    <div style="width: 100px; height: 6px; background: var(--border-color); border-radius: 3px;">
-                        <div style="width: ${bin.fill_level}%; height: 100%; background: ${bin.fill_level > 80 ? 'var(--accent-red)' : 'var(--accent-blue)'}; border-radius: 3px;"></div>
-                    </div>
-                </td>
-                <td>${action}</td>
-            `;
+            const fill = safeNumber(bin.fill_level);
+            const tr = h('tr', { style: 'height: 50px;' },
+                h('td', { style: 'padding: 8px;' }, String(bin.region)),
+                h('td', {}, String(bin.category)),
+                h('td', {},
+                    h('div', { style: 'width: 100px; height: 6px; background: var(--border-color); border-radius: 3px;' },
+                        h('div', { style: `width: ${fill}%; height: 100%; background: ${fill > 80 ? 'var(--accent-red)' : 'var(--accent-blue)'}; border-radius: 3px;` }))),
+                h('td', {}, bin.requires_pickup
+                    ? h('span', { class: 'text-red' }, 'DISPATCH')
+                    : h('span', { class: 'text-green' }, 'STABLE')));
             tbody.appendChild(tr);
         });
     } catch (e) { console.error("Logistics fetch failed", e); }
@@ -394,29 +420,39 @@ async function fetchSustainabilityAndUpdate() {
     } catch (e) { console.error("Sustainability fetch failed", e); }
 }
 
+// Contract: GET /api/v1/cognitive/recommendations ->
+//   [{id, timestamp, nudge_category, content, peer_benchmark_comparison, user_response}]
+// peer_benchmark_comparison is a signed % versus anonymous peers (may be null).
+function describePeerComparison(value) {
+    if (value === null || value === undefined) return 'No peer benchmark available';
+    const pct = safeNumber(value);
+    if (pct === 0) return 'On par with similar households';
+    return `${Math.abs(pct).toFixed(1)}% ${pct > 0 ? 'above' : 'below'} similar households`;
+}
+
 async function fetchRecommendations() {
     try {
         const res = await fetch(`${CONFIG.BASE_URL}/api/v1/cognitive/recommendations`);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
         const container = document.getElementById('recommendations-container');
-        if (!container) return;
+        if (!container || !Array.isArray(data)) return;
 
-        container.innerHTML = '';
-        data.forEach(rec => {
-            const card = document.createElement('div');
-            card.className = 'glass-card';
-            card.style.flex = '1';
-            card.innerHTML = `
-                <div style="display: flex; gap: 10px; align-items: flex-start;">
-                    <i class="fas fa-lightbulb text-purple"></i>
-                    <div>
-                        <h4 style="font-size: 0.9rem;">${rec.recommendation_text}</h4>
-                        <p style="font-size: 0.75rem; color: var(--text-secondary); margin-top: 4px;">Potential Savings: ${rec.potential_savings_gallons} Gal</p>
-                    </div>
-                </div>
-            `;
-            container.appendChild(card);
-        });
+        if (data.length === 0) {
+            container.replaceChildren(
+                h('div', { class: 'glass-card', style: 'flex: 1; text-align: center; color: var(--text-secondary);' },
+                    h('p', { style: 'font-size: 0.85rem;' }, 'No recommendations yet.')));
+            return;
+        }
+
+        container.replaceChildren(...data.map(rec =>
+            h('div', { class: 'glass-card', style: 'flex: 1;' },
+                h('div', { style: 'display: flex; gap: 10px; align-items: flex-start;' },
+                    h('i', { class: 'fas fa-lightbulb text-purple' }),
+                    h('div', {},
+                        h('h4', { style: 'font-size: 0.9rem;' }, String(rec.content)),
+                        h('p', { style: 'font-size: 0.75rem; color: var(--text-secondary); margin-top: 4px;' },
+                            `${String(rec.nudge_category)} • ${describePeerComparison(rec.peer_benchmark_comparison)}`))))));
     } catch (e) { console.error("Recommendations fetch failed", e); }
 }
 
@@ -632,24 +668,20 @@ function updateSustainabilityChart(trendData) {
 
 function renderAnomaliesTable(anomalies) {
     const container = document.getElementById('metricsTableBody');
-    container.innerHTML = '';
+    container.replaceChildren();
 
     if (anomalies.length === 0) {
-        container.innerHTML = '<p class="text-secondary" style="padding: 1rem;">No active anomalies detected.</p>';
+        container.appendChild(h('p', { class: 'text-secondary', style: 'padding: 1rem;' }, 'No active anomalies detected.'));
         return;
     }
 
     anomalies.forEach(a => {
-        const item = document.createElement('div');
-        item.style.padding = '12px';
-        item.style.borderBottom = '1px solid var(--border-color)';
-        item.innerHTML = `
-            <div style="display: flex; justify-content: space-between;">
-                <span class="text-blue" style="text-transform: capitalize;">${a.resource_type} Anomaly</span>
-                <span class="text-red">${a.health_status.toUpperCase()}</span>
-            </div>
-            <p style="font-size: 0.75rem; color: var(--text-secondary); margin-top: 4px;">Detected in ${a.region} | Score: ${(100 - a.utilization_percentage).toFixed(0)}</p>
-        `;
+        const item = h('div', { style: 'padding: 12px; border-bottom: 1px solid var(--border-color);' },
+            h('div', { style: 'display: flex; justify-content: space-between;' },
+                h('span', { class: 'text-blue', style: 'text-transform: capitalize;' }, `${a.resource_type} Anomaly`),
+                h('span', { class: 'text-red' }, String(a.health_status).toUpperCase())),
+            h('p', { style: 'font-size: 0.75rem; color: var(--text-secondary); margin-top: 4px;' },
+                `Detected in ${a.region} | Score: ${(100 - safeNumber(a.utilization_percentage)).toFixed(0)}`));
         container.appendChild(item);
     });
 }
@@ -703,37 +735,26 @@ function showCameraFallback(video, fallback) {
 // Event listeners moved inside DOMContentLoaded to ensure elements exist
 
 // --- 7. Alert & Reward Engine Integration ---
+// Contract: GET /api/v1/alerts -> [{id, timestamp, resource_type, priority, title, reason, ...}]
+// (already ordered High > Medium > Low, newest first, unresolved only).
 async function fetchAlerts() {
     try {
         const response = await fetch(`${CONFIG.BASE_URL}/api/v1/alerts`);
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const alerts = await response.json();
-        const alertList = document.getElementById('recent-alerts');
-        if (!alertList) return;
-
-        if (alerts.length === 0) {
-            alertList.innerHTML = `
-                <div style="padding: 2.5rem; text-align: center; color: var(--text-secondary);">
-                    <i class="fas fa-check-circle" style="font-size: 2.5rem; margin-bottom: 1rem; color: var(--accent-green); opacity: 0.5;"></i>
-                    <p style="font-weight: 500;">Resource Infrastructure Stable</p>
-                    <p style="font-size: 0.8rem; margin-top: 5px;">No active AI-flagged anomalies detected.</p>
-                </div>
-            `;
-            return;
-        }
-
-        alertList.innerHTML = alerts.map(alert => `
-            <div class="alert-item ${alert.priority.toLowerCase()}">
-                <span class="status-dot"></span>
-                <div class="alert-info">
-                    <p class="alert-msg" style="color: var(--text-primary); font-weight: 500;">${alert.title}</p>
-                    <p class="alert-reason" style="font-size: 0.75rem; color: var(--text-secondary);">${alert.reason}</p>
-                    <span class="alert-time">${new Date(alert.timestamp).toLocaleTimeString()}</span>
-                </div>
-            </div>
-        `).join('');
+        if (!Array.isArray(alerts)) return;
+        updateAlertBadge(alerts.length);
+        renderAlerts(alerts);
     } catch (err) {
         console.warn("Could not fetch alerts:", err);
     }
+}
+
+function updateAlertBadge(count) {
+    const badge = document.getElementById('alert-count');
+    if (!badge) return;
+    badge.textContent = String(count);
+    badge.style.display = count > 0 ? '' : 'none';
 }
 
 function renderAlerts(alerts) {
@@ -741,36 +762,32 @@ function renderAlerts(alerts) {
     if (!container) return;
 
     if (alerts.length === 0) {
-        container.innerHTML = `
-            <div class="glass-card" style="text-align: center; padding: 2rem;">
-                <i class="fas fa-check-circle text-green" style="font-size: 2rem; margin-bottom: 1rem;"></i>
-                <p class="text-secondary">No active alerts. Resource infrastructure is stable.</p>
-            </div>
-        `;
+        container.replaceChildren(
+            h('div', { class: 'glass-card', style: 'text-align: center; padding: 2rem;' },
+                h('i', { class: 'fas fa-check-circle text-green', style: 'font-size: 2rem; margin-bottom: 1rem;' }),
+                h('p', { class: 'text-secondary' }, 'No active alerts. Resource infrastructure is stable.')));
         return;
     }
 
-    container.innerHTML = '';
+    container.replaceChildren();
     alerts.forEach(alert => {
-        const card = document.createElement('div');
-        card.className = 'glass-card';
         const priorityColor = alert.priority === 'High' ? 'var(--accent-red)' : (alert.priority === 'Medium' ? 'var(--accent-purple)' : 'var(--accent-blue)');
 
-        card.innerHTML = `
-            <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 1rem;">
-                <div>
-                    <div style="display: flex; gap: 8px; align-items: center; margin-bottom: 0.5rem;">
-                        <span class="badge" style="background: ${priorityColor}1a; color: ${priorityColor}; border: 1px solid ${priorityColor}4d;">${alert.priority}</span>
-                        <span class="text-secondary" style="font-size: 0.75rem;">${alert.resource_type} • ${new Date(alert.timestamp).toLocaleTimeString()}</span>
-                    </div>
-                    <h3 style="margin: 0.5rem 0;">${alert.title}</h3>
-                    <p class="text-secondary" style="font-size: 0.85rem; line-height: 1.4;">${alert.reason}</p>
-                </div>
-                <button class="btn glass-card" onclick="resolveAlert(${alert.id})" style="border: 1px solid var(--accent-green); color: var(--accent-green); padding: 8px 16px; min-width: 100px;">
-                    <i class="fas fa-tools"></i> Resolve
-                </button>
-            </div>
-        `;
+        const alertId = safeNumber(alert.id);
+        const card = h('div', { class: 'glass-card' },
+            h('div', { style: 'display: flex; justify-content: space-between; align-items: flex-start; gap: 1rem;' },
+                h('div', {},
+                    h('div', { style: 'display: flex; gap: 8px; align-items: center; margin-bottom: 0.5rem;' },
+                        h('span', { class: 'badge', style: `background: ${priorityColor}1a; color: ${priorityColor}; border: 1px solid ${priorityColor}4d;` }, String(alert.priority)),
+                        h('span', { class: 'text-secondary', style: 'font-size: 0.75rem;' },
+                            `${alert.resource_type} • ${new Date(alert.timestamp).toLocaleTimeString()}`)),
+                    h('h3', { style: 'margin: 0.5rem 0;' }, String(alert.title)),
+                    h('p', { class: 'text-secondary', style: 'font-size: 0.85rem; line-height: 1.4;' }, String(alert.reason))),
+                h('button', {
+                    class: 'btn glass-card',
+                    style: 'border: 1px solid var(--accent-green); color: var(--accent-green); padding: 8px 16px; min-width: 100px;',
+                    onclick: () => resolveAlert(alertId),
+                }, h('i', { class: 'fas fa-tools' }), ' Resolve')));
         container.appendChild(card);
     });
 }
@@ -804,24 +821,20 @@ function renderRewards(rewards) {
     if (!container) return;
 
     if (rewards.length === 0) {
-        container.innerHTML = '<p class="text-secondary" style="font-size: 0.8rem;">No rewards earned yet. Acknowledge alerts to earn sustainability points.</p>';
+        container.replaceChildren(
+            h('p', { class: 'text-secondary', style: 'font-size: 0.8rem;' }, 'No rewards earned yet. Acknowledge alerts to earn sustainability points.'));
         return;
     }
 
-    container.innerHTML = '';
+    container.replaceChildren();
     rewards.forEach(r => {
-        const item = document.createElement('div');
-        item.style.padding = '10px 0';
-        item.style.borderBottom = '1px solid var(--border-color)';
-        item.innerHTML = `
-            <div style="display: flex; justify-content: space-between; align-items: center;">
-                <div>
-                    <p style="font-size: 0.85rem; font-weight: 500;">${r.action_description}</p>
-                    <p style="font-size: 0.7rem; color: var(--text-secondary);">${new Date(r.timestamp).toLocaleDateString()} • ${r.impact_category}</p>
-                </div>
-                <div class="text-green" style="font-weight: bold;">+${r.points_awarded}</div>
-            </div>
-        `;
+        const item = h('div', { style: 'padding: 10px 0; border-bottom: 1px solid var(--border-color);' },
+            h('div', { style: 'display: flex; justify-content: space-between; align-items: center;' },
+                h('div', {},
+                    h('p', { style: 'font-size: 0.85rem; font-weight: 500;' }, String(r.action_description)),
+                    h('p', { style: 'font-size: 0.7rem; color: var(--text-secondary);' },
+                        `${new Date(r.timestamp).toLocaleDateString()} • ${r.impact_category}`)),
+                h('div', { class: 'text-green', style: 'font-weight: bold;' }, `+${r.points_awarded}`)));
         container.appendChild(item);
     });
 }
@@ -937,7 +950,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 document.getElementById('ai-suggestion-text').textContent = data.suggestion;
 
                 const list = document.getElementById('ai-features-list');
-                list.innerHTML = '';
+                list.replaceChildren();
                 data.salient_features.forEach(f => {
                     const li = document.createElement('li'); li.textContent = f; list.appendChild(li);
                 });

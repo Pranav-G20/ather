@@ -2,11 +2,16 @@
 Intelligent alert engine for monitoring resource telemetry and generating alerts.
 """
 from datetime import datetime, timedelta
+from sqlalchemy import case
 from sqlalchemy.orm import Session
 from src.models.metrics import (
     Alert, ResourceMetric, SmartWasteBin, DeviceEnergyFingerprint,
     SustainabilityReward, UserGamificationProfile
 )
+
+# Explicit ranking: sorting the priority strings alphabetically puts Medium before High.
+PRIORITY_RANK = {'High': 0, 'Medium': 1, 'Low': 2}
+
 
 class IntelligentAlertEngine:
     """
@@ -117,7 +122,10 @@ class IntelligentAlertEngine:
 
     def get_active_alerts(self, db: Session):
         """Retrieves active alerts sorted by priority."""
+        priority_rank = case(
+            *[(Alert.priority == name, rank) for name, rank in PRIORITY_RANK.items()],
+            else_=len(PRIORITY_RANK),  # unknown priorities sort last
+        )
         return db.query(Alert).filter(Alert.is_resolved == False).order_by(
-            # Sort by Priority: High first
-            Alert.priority.desc()
+            priority_rank, Alert.timestamp.desc(), Alert.id.desc()
         ).all()
