@@ -45,6 +45,74 @@ function safeNumber(value, fallback = 0) {
     return Number.isFinite(n) ? n : fallback;
 }
 
+// --- Formatting: one policy for every number shown in the UI (en-US, display only) ---
+//   health / utilization %  -> 0 decimals      confidence / efficiency / peer % -> 1 decimal
+//   kg, kWh                 -> 1 decimals      kW                              -> 2 decimals
+//   currency                -> $ with 2 decimals and thousands separators
+const NUMBER_FORMATS = {};
+function formatNumber(value, digits = 0) {
+    const n = Number(value);
+    if (value === null || value === undefined || value === '' || !Number.isFinite(n)) return '--';
+    if (!NUMBER_FORMATS[digits]) {
+        NUMBER_FORMATS[digits] = new Intl.NumberFormat('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits });
+    }
+    return NUMBER_FORMATS[digits].format(n);
+}
+const formatPercent = (value, digits = 0) => `${formatNumber(value, digits)}%`;
+const formatKg = value => `${formatNumber(value, 1)} kg`;
+const formatKwh = value => `${formatNumber(value, 1)} kWh`;
+const formatKw = value => `${formatNumber(value, 2)} kW`;
+const formatCurrency = value => (value !== null && value !== '' && Number.isFinite(Number(value))) ? `$${formatNumber(value, 2)}` : '--';
+
+// The API sends naive UTC timestamps ("2026-12-08T16:41:08.378289"); without a zone suffix the
+// browser would read them as local time and every clock label would be off by the UTC offset.
+function parseApiDate(value) {
+    const text = String(value);
+    return new Date(/T/.test(text) && !/(Z|[+-]\d{2}:?\d{2})$/i.test(text) ? text + 'Z' : text);
+}
+
+function formatClock(value) {
+    const date = parseApiDate(value);
+    if (Number.isNaN(date.getTime())) return String(value).slice(11, 19);
+    return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+}
+
+// Wrap an async poller so a slow response is never overlapped by the next tick.
+function singleFlight(fn) {
+    let running = false;
+    return async (...args) => {
+        if (running) return undefined;
+        running = true;
+        try { return await fn(...args); } finally { running = false; }
+    };
+}
+
+// Set a KPI. `unavailable` renders the muted "Not measured / No data" style, never a number look-alike.
+function setKpi(id, text, { unavailable = false } = {}) {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.textContent = text;
+    el.classList.toggle('is-unavailable', unavailable);
+}
+
+function setText(id, text) {
+    const el = document.getElementById(id);
+    if (el) el.textContent = text;
+}
+
+function activePageId() {
+    const active = document.querySelector('.page-view.active');
+    return active ? active.id : null;
+}
+
+// localStorage can throw (blocked cookies, private mode); the dashboard must keep working without it.
+function storageGet(key) {
+    try { return localStorage.getItem(key); } catch (e) { return null; }
+}
+function storageSet(key, value) {
+    try { localStorage.setItem(key, value); } catch (e) { /* the preference just is not persisted */ }
+}
+
 // A metric counts as an anomaly only when flagged warning/critical; any other status
 // ('optimal', or legacy 'stable') is healthy.
 const ANOMALY_STATUSES = ['warning', 'critical'];
@@ -61,7 +129,7 @@ function showPage(pageId) {
 
     const activePage = document.getElementById(pageId);
     if (activePage) activePage.classList.add('active');
-    localStorage.setItem('lastPage', pageId);
+    storageSet('lastPage', pageId);
 
     // Update nav item active state
     navItems.forEach(n => {
@@ -86,12 +154,17 @@ function showPage(pageId) {
         document.getElementById('page-subtitle').textContent = titles[pageId][1];
     }
 
-    // Trigger Camera if entering Waste Logistics
+    // Camera only runs while the Waste page is open (privacy: no stray camera light).
     if (pageId === 'waste') {
         const video = document.getElementById('webcam-video');
-        const fallback = document.getElementById('fallback-img');
-        if (video && fallback) initCamera(video, fallback);
+        if (video) initCamera(video);
+    } else {
+        stopCamera();
     }
+
+    // Page-specific insights refresh immediately instead of waiting for the next poll tick.
+    if (pageId === 'water' && pollers.water) pollers.water();
+    if (pageId === 'electricity' && pollers.energy) pollers.energy();
 
     // Responsive: scroll to top on change
     document.querySelector('.main-content').scrollTop = 0;
@@ -104,42 +177,36 @@ let sustainabilityChartInstance = null;
 let waterChartInstance = null;
 let electricityChartInstance = null;
 let latencyChartInstance = null;
+const pollers = {};  // single-flight pollers, created once the DOM is ready
 
-const CHART_HISTORY_LIMIT = 20;
-let virtualTimeCounter = 0; // Added for movement
-// Points to show in real-time charts
+const CHART_HISTORY_LIMIT = 20;  // distinct timestamps shown per time-series chart
 
-// --- 1. View Management (SPA) ---
+// --- Theme: light by default, the saved choice is restored on load ---
+const THEME_KEY = 'theme';
 
-function toggleTheme() {
-    const currentTheme = root.getAttribute('data-theme');
-    const newTheme = currentTheme === 'dark' ? 'light' : 'dark';
-
-    root.setAttribute('data-theme', newTheme);
-    localStorage.setItem('theme', newTheme);
-
-    // Update Icons/Text
-    const icon = themeBtn ? themeBtn.querySelector('i') : null;
-    const text = document.getElementById('theme-text');
-
-    if (newTheme === 'light') {
-        if (icon) icon.className = 'fas fa-sun';
-        if (text) text.textContent = 'Light Mode';
-    } else {
-        if (icon) icon.className = 'fas fa-moon';
-        if (text) text.textContent = 'Dark Mode';
-    }
-
-    updateChartThemes();
+function readSavedTheme() {
+    const saved = storageGet(THEME_KEY);
+    return saved === 'dark' || saved === 'light' ? saved : 'light';
 }
 
-// Event listener for theme toggle
-if (themeBtn) themeBtn.addEventListener('click', toggleTheme);
+function applyTheme(theme) {
+    root.setAttribute('data-theme', theme);
+    // The button names the theme it switches TO.
+    const icon = themeBtn ? themeBtn.querySelector('i') : null;
+    const text = document.getElementById('theme-text');
+    if (icon) icon.className = theme === 'dark' ? 'fas fa-sun' : 'fas fa-moon';
+    if (text) text.textContent = theme === 'dark' ? 'Light Mode' : 'Dark Mode';
+    updateChartThemes();  // charts and Chart.js defaults always follow the active theme
+}
 
-// Initialize Theme from LocalStorage
-// Force Light Mode by default for Forest Theme
-document.body.classList.remove('dark-mode');
-document.body.classList.add('light-mode');
+function toggleTheme() {
+    const next = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+    applyTheme(next);
+    storageSet(THEME_KEY, next);
+}
+
+applyTheme(readSavedTheme());
+if (themeBtn) themeBtn.addEventListener('click', toggleTheme);
 
 // Check if recommendations exist, otherwise init
 const container = document.getElementById('recommendations-container');
@@ -147,37 +214,78 @@ if (container && container.children.length === 0) {
     fetchRecommendations();
 }
 
-// Note: global chart instances moved to top
-
+// Chart colours come from the CSS variables, so charts and page always share one palette.
 function getThemeColors() {
-    const isDark = document.body.classList.contains('dark-mode');
+    const css = getComputedStyle(root);
+    const v = name => css.getPropertyValue(name).trim();
     return {
-        bg: isDark ? '#0d1117' : '#f0f7f4',
-        sidebar: isDark ? '#161b22' : '#ffffff',
-        text: isDark ? '#e6edf3' : '#3d5a4d',
-        text_secondary: isDark ? '#8b949e' : '#7a9c8b',
-        accent_blue: isDark ? '#58a6ff' : '#4fa8d1',
-        accent_green: isDark ? '#3fb950' : '#66bb6a',
-        accent_purple: isDark ? '#bc8cff' : '#ba68c8',
-        grid: isDark ? 'rgba(230, 237, 243, 0.1)' : 'rgba(61, 90, 77, 0.05)'
+        text: v('--text-primary'),
+        text_secondary: v('--text-secondary'),
+        accent_blue: v('--accent-blue'),
+        accent_green: v('--accent-green'),
+        accent_purple: v('--accent-purple'),
+        red: v('--accent-red'),
+        green: v('--accent-green'),
+        grid: v('--chart-grid')
     };
 }
 
+function withAlpha(color, alpha) {
+    const hex = /^#([0-9a-f]{6})$/i.exec(color);
+    if (!hex) return color;
+    const n = parseInt(hex[1], 16);
+    return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${alpha})`;
+}
+
+function baseScales(colors, { percent = false, yFormatter = null } = {}) {
+    const yTicks = { color: colors.text_secondary, font: { size: 11 } };
+    if (percent) yTicks.callback = value => `${value}%`;
+    else if (yFormatter) yTicks.callback = yFormatter;
+    return {
+        y: {
+            beginAtZero: true,
+            ...(percent ? { suggestedMax: 100 } : {}),
+            grid: { color: colors.grid },
+            border: { display: false },
+            ticks: yTicks
+        },
+        x: {
+            grid: { display: false },
+            ticks: { color: colors.text_secondary, font: { size: 11 }, maxRotation: 0, autoSkip: true, maxTicksLimit: 6 }
+        }
+    };
+}
+
+function applyChartTheme(chart, colors) {
+    ['x', 'y'].forEach(axis => {
+        const scale = chart.options.scales[axis];
+        if (scale.grid && scale.grid.display !== false) scale.grid.color = colors.grid;
+        scale.ticks.color = colors.text_secondary;
+    });
+    const legend = chart.options.plugins.legend;
+    if (legend && legend.labels) legend.labels.color = colors.text;
+    if (chart.$applyTheme) chart.$applyTheme(chart, colors);  // dataset colours (set per chart below)
+}
+
 function updateChartThemes() {
+    if (typeof Chart === 'undefined') return;
     const colors = getThemeColors();
     Chart.defaults.color = colors.text;
-
-    const instances = [sustainabilityChartInstance, waterChartInstance, electricityChartInstance, latencyChartInstance];
-    instances.forEach(chart => {
-        if (chart) {
-            chart.options.scales.x.grid.color = colors.grid;
-            chart.options.scales.y.grid.color = colors.grid;
-            chart.update();
-        }
+    [sustainabilityChartInstance, waterChartInstance, electricityChartInstance, latencyChartInstance].forEach(chart => {
+        if (!chart) return;
+        applyChartTheme(chart, colors);
+        chart.update('none');
     });
 }
 
 // --- 2. Advanced UI Effects (Antigravity Style) ---
+// Decorative leaves/orbs must never sit between the reader and the text: light shapes on the light
+// theme, deep greens on the dark theme, and low opacity in both, so text contrast stays above AA.
+const PARTICLE_PALETTES = {
+    light: ['#a5d6a7', '#c8e6c9', '#e8f5e9', '#80cbc4', '#b2dfdb'],
+    dark: ['#1b5e20', '#14532d', '#0f4d3a', '#1e6b4f', '#12402a']
+};
+
 class BackgroundAnimation {
     constructor() {
         this.canvas = document.getElementById('bg-canvas');
@@ -200,20 +308,19 @@ class BackgroundAnimation {
         // Rich, dynamic sustainability theme - Lighter & More Visible
         const leafCount = 50;
         const orbCount = 10;
-        // Lighter, more vibrant colors
-        const colors = ['#a5d6a7', '#c8e6c9', '#e8f5e9', '#80cbc4', '#b2dfdb'];
+        const paletteSize = PARTICLE_PALETTES.light.length;
 
         for (let i = 0; i < leafCount; i++) {
             this.particles.push({
                 x: Math.random() * this.canvas.width,
                 y: Math.random() * this.canvas.height,
                 radius: Math.random() * 8 + 3, // Slightly larger
-                color: colors[Math.floor(Math.random() * colors.length)],
+                ci: Math.floor(Math.random() * paletteSize),
                 dx: (Math.random() - 0.5) * 0.8,
                 dy: Math.random() * 0.5 + 0.2,
                 angle: Math.random() * Math.PI * 2,
                 spin: (Math.random() - 0.5) * 0.05,
-                opacity: Math.random() * 0.6 + 0.4 // More opaque
+                opacity: Math.random() * 0.3 + 0.25
             });
         }
 
@@ -225,13 +332,14 @@ class BackgroundAnimation {
                 radius: Math.random() * 150 + 80, // Larger orbs
                 dx: (Math.random() - 0.5) * 0.2,
                 dy: (Math.random() - 0.5) * 0.2,
-                color: colors[Math.floor(Math.random() * colors.length)]
+                ci: Math.floor(Math.random() * paletteSize)
             });
         }
     }
 
     animate() {
         this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+        const palette = PARTICLE_PALETTES[document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light'];
 
         // Draw ambient energy orbs
         this.orbs.forEach(orb => {
@@ -242,7 +350,7 @@ class BackgroundAnimation {
             if (orb.y < 0 || orb.y > this.canvas.height) orb.dy *= -1;
 
             const gradient = this.ctx.createRadialGradient(orb.x, orb.y, 0, orb.x, orb.y, orb.radius);
-            gradient.addColorStop(0, orb.color + '40'); // More visible glow
+            gradient.addColorStop(0, palette[orb.ci] + '40');
             gradient.addColorStop(1, 'transparent');
 
             this.ctx.fillStyle = gradient;
@@ -274,7 +382,7 @@ class BackgroundAnimation {
             this.ctx.quadraticCurveTo(p.radius, 0, 0, p.radius);
             this.ctx.quadraticCurveTo(-p.radius, 0, 0, -p.radius);
 
-            this.ctx.fillStyle = p.color;
+            this.ctx.fillStyle = palette[p.ci];
             this.ctx.fill();
             this.ctx.restore();
         });
@@ -282,11 +390,11 @@ class BackgroundAnimation {
     }
 }
 
-// --- 3. Video Demonstrations ---
+// --- 3. Illustrative simulations (canvas animations, not video or live feeds) ---
 function initVideoDemos() {
     const demos = [
         { id: 'leakage-demo-canvas', color: '#58a6ff', label: 'Leak detected' },
-        { id: 'phantom-demo-canvas', color: '#ff7b72', label: 'Phantom load' }
+        { id: 'phantom-demo-canvas', color: '#ff8a80', label: 'Phantom load' }
     ];
 
     demos.forEach(demo => {
@@ -294,6 +402,7 @@ function initVideoDemos() {
         if (!canvas) return;
         const ctx = canvas.getContext('2d');
         const container = canvas.closest('.video-container');
+        if (!container) return;
 
         let frame = 0;
         function draw() {
@@ -310,87 +419,180 @@ function initVideoDemos() {
             ctx.lineWidth = 2;
             ctx.stroke();
 
-            ctx.fillStyle = demo.color;
-            ctx.font = '12px Inter';
-            ctx.fillText(`AI SIMULATION: ${demo.label}`, 20, 30);
+            ctx.fillStyle = '#e8f5e9';
+            ctx.font = '12px Inter, sans-serif';
+            ctx.fillText(`ILLUSTRATIVE SIMULATION: ${demo.label} (not a live feed)`, 20, 30);
 
             frame++;
             requestAnimationFrame(draw);
         }
 
-        container.addEventListener('click', () => {
+        function toggle() {
             container.classList.toggle('playing');
             if (container.classList.contains('playing')) {
                 canvas.width = container.clientWidth;
                 canvas.height = container.clientHeight;
                 draw();
             }
+        }
+
+        container.addEventListener('click', toggle);
+        container.addEventListener('keydown', event => {
+            if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault();
+                toggle();
+            }
         });
     });
 }
 
 // --- 4. Data Fetching & UI Updates ---
+const isWater = m => m.resource_type === 'water_usage';
+const isEnergy = m => m.resource_type === 'energy';
+
+// Share of readings that are not flagged warning/critical (0-100); null when there are none.
+function healthyShare(rows) {
+    if (!rows.length) return null;
+    const healthy = rows.filter(m => !ANOMALY_STATUSES.includes(m.health_status)).length;
+    return (healthy / rows.length) * 100;
+}
+
+// Chart series: one point per distinct timestamp (average across regions), oldest first.
+// Every region is sampled at the same instant, so plotting raw rows would draw several
+// unrelated values under one label; grouping keeps labels unique and meaningful.
+function aggregateByTimestamp(metrics, limit = CHART_HISTORY_LIMIT) {
+    const buckets = new Map();
+    metrics.forEach(m => {
+        const key = String(m.timestamp).slice(0, 19);  // second resolution
+        const bucket = buckets.get(key) || { sum: 0, count: 0, timestamp: m.timestamp };
+        bucket.sum += safeNumber(m.utilization_percentage);
+        bucket.count += 1;
+        buckets.set(key, bucket);
+    });
+    const ordered = [...buckets.entries()]
+        .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+        .slice(-limit)
+        .map(([, bucket]) => bucket);
+    return {
+        labels: ordered.map(b => formatClock(b.timestamp)),
+        values: ordered.map(b => b.sum / b.count)
+    };
+}
+
 async function fetchStreamAndUpdateDashboard() {
     try {
         const res = await fetch(`${CONFIG.BASE_URL}/api/v1/stream`);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
         if (data.status !== "active") return;
 
         const metrics = data.metrics;
+        const waterRows = metrics.filter(isWater);
+        const energyRows = metrics.filter(isEnergy);
 
-        // Update Overview KPIs
         renderAnomaliesTable(metrics.filter(m => ANOMALY_STATUSES.includes(m.health_status)));
         updateLatencyChart(metrics);
+        updateWaterChart(waterRows);
+        updateElectricityChart(energyRows);
 
-        const healthyCount = metrics.filter(m => !ANOMALY_STATUSES.includes(m.health_status)).length;
-        const total = metrics.length || 1;
-        document.getElementById('kpi-health').textContent = Math.round((healthyCount / total) * 100) + '%';
+        // Overview: each health card only counts its own resource type.
+        const waterHealth = healthyShare(waterRows);
+        if (waterHealth === null) setKpi('kpi-health', 'No water data', { unavailable: true });
+        else setKpi('kpi-health', formatPercent(waterHealth));
 
-        // Update Specific Domain Charts
-        const waterData = metrics.filter(m => m.resource_type === 'water_usage').reverse();
-        const energyData = metrics.filter(m => m.resource_type === 'energy').reverse();
+        const energyHealth = healthyShare(energyRows);
+        if (energyHealth === null) setKpi('kpi-latency', 'No energy data', { unavailable: true });
+        else setKpi('kpi-latency', formatPercent(energyHealth));
 
-        updateWaterChart(waterData);
-        updateElectricityChart(energyData);
-
-        if (waterData.length > 0) {
-            const latestWater = waterData[waterData.length - 1];
-            document.getElementById('kpi-water-avg').textContent = (latestWater.utilization_percentage * 12).toFixed(0) + ' Gal';
-            document.getElementById('kpi-water-conf').textContent = (0.95 + Math.random() * 0.04).toFixed(3) * 100 + '%';
-        }
-
-        if (data.leak_confidence) {
-            document.getElementById('leak-confidence').textContent = data.leak_confidence.toFixed(1) + '%';
-            document.getElementById('leak-confidence').style.color = '#2e7d32'; // Force dark green for light mode
-        }
-        if (data.avg_daily_flow) {
-            document.getElementById('avg-flow').textContent = Math.round(data.avg_daily_flow) + ' Gal';
-            document.getElementById('avg-flow').style.color = '#0288d1'; // Force dark blue for light mode
-        }
-
-        if (energyData.length > 0) {
-            const latestElec = energyData[energyData.length - 1];
-            const isOffPeak = new Date().getHours() < 8 || new Date().getHours() > 18;
-            const phantom = isOffPeak ? (latestElec.utilization_percentage / 10).toFixed(2) : '0.12';
-            document.getElementById('kpi-elec-phantom').textContent = phantom + ' kW';
-            document.getElementById('kpi-elec-eff').textContent = (94.5 + Math.random() * 2).toFixed(1) + '%';
-        }
-
+        // Water page: utilization of the most recent timestamp, averaged across regions.
+        const waterSeries = aggregateByTimestamp(waterRows);
+        if (waterSeries.values.length === 0) setKpi('kpi-water-avg', 'No water data', { unavailable: true });
+        else setKpi('kpi-water-avg', formatPercent(waterSeries.values[waterSeries.values.length - 1]));
     } catch (e) { console.error("Stream fetch failed", e); }
+}
+
+// Leak Confidence: the water model's own confidence for recently flagged anomalies.
+async function fetchWaterInsights() {
+    try {
+        const res = await fetch(`${CONFIG.BASE_URL}/api/v1/water/analytics`);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        const flagged = Number(data.recent_anomalies_detected) || 0;
+        const scores = (Array.isArray(data.alerts_with_explainability) ? data.alerts_with_explainability : [])
+            .map(a => Number(a.ml_confidence_score))
+            .filter(Number.isFinite);
+
+        if (flagged === 0) {
+            setKpi('kpi-water-conf', 'No leaks detected', { unavailable: true });
+            setText('kpi-water-conf-note', `${formatNumber(data.total_readings)} recent readings checked`);
+        } else if (scores.length === 0) {
+            setKpi('kpi-water-conf', 'Not reported', { unavailable: true });
+            setText('kpi-water-conf-note', `${formatNumber(flagged)} anomalies flagged without a confidence score`);
+        } else {
+            setKpi('kpi-water-conf', formatPercent(Math.max(...scores) * 100));
+            setText('kpi-water-conf-note', `Highest confidence among ${formatNumber(flagged)} recent anomal${flagged === 1 ? 'y' : 'ies'}`);
+        }
+    } catch (e) { console.error("Water insights fetch failed", e); }
+}
+
+// Phantom waste: quantified by the phantom load detector over the latest device readings.
+async function fetchEnergyInsights() {
+    try {
+        const res = await fetch(`${CONFIG.BASE_URL}/api/v1/electricity/disaggregation`);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        const waste = Number(data.total_quantified_waste_kwh);
+        if (!Number.isFinite(waste)) {
+            setKpi('kpi-elec-phantom', 'Not reported', { unavailable: true });
+            return;
+        }
+        setKpi('kpi-elec-phantom', formatKwh(waste));
+        setText('kpi-elec-phantom-note', `Across the latest ${formatNumber(data.total_readings)} device readings`);
+    } catch (e) { console.error("Energy insights fetch failed", e); }
+}
+
+function renderFleetEmpty() {
+    const tbody = document.getElementById('logisticsTableBody');
+    if (!tbody) return;
+    tbody.replaceChildren(
+        h('tr', { class: 'table-empty' },
+            h('td', { colspan: '4' }, 'No bins registered yet. Run a waste scan or reset the demo to add bins.')));
 }
 
 async function fetchLogisticsAndUpdate() {
     try {
         const res = await fetch(`${CONFIG.BASE_URL}/api/v1/logistics`);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
-        if (data.status === "waiting_for_camera_data") return;
 
-        document.getElementById('kpi-route-efficiency').textContent = data.route_optimization.after_ai.efficiency_gain_pct.toFixed(1) + '%';
-        document.getElementById('kpi-route-ai-cost').textContent = '$ ' + data.route_optimization.after_ai.fuel_cost.toFixed(2);
+        if (data.status === "waiting_for_camera_data" || !data.route_optimization || !Array.isArray(data.active_bins)) {
+            setKpi('kpi-route-efficiency', 'No data yet', { unavailable: true });
+            setKpi('kpi-route-ai-cost', 'No data yet', { unavailable: true });
+            setKpi('kpi-resources', 'No bins yet', { unavailable: true });
+            renderFleetEmpty();
+            return;
+        }
+
+        const before = data.route_optimization.before_ai || {};
+        const after = data.route_optimization.after_ai || {};
+        setKpi('kpi-route-efficiency', formatPercent(after.efficiency_gain_pct, 1));
+        // "Fuel Saved" is the static-route cost minus the AI-route cost.
+        const saved = Number(before.fuel_cost) - Number(after.fuel_cost);
+        if (Number.isFinite(saved)) setKpi('kpi-route-ai-cost', formatCurrency(saved));
+        else setKpi('kpi-route-ai-cost', 'Not reported', { unavailable: true });
+
+        const bins = data.active_bins;
+        if (bins.length === 0) {
+            setKpi('kpi-resources', 'No bins yet', { unavailable: true });
+            renderFleetEmpty();
+            return;
+        }
+        const averageFill = bins.reduce((sum, bin) => sum + safeNumber(bin.fill_level), 0) / bins.length;
+        setKpi('kpi-resources', formatPercent(averageFill));
 
         const tbody = document.getElementById('logisticsTableBody');
         tbody.replaceChildren();
-        data.active_bins.forEach(bin => {
+        bins.forEach(bin => {
             const fill = safeNumber(bin.fill_level);
             const tr = h('tr', { style: 'height: 50px;' },
                 h('td', { style: 'padding: 8px;' }, String(bin.region)),
@@ -409,12 +611,13 @@ async function fetchLogisticsAndUpdate() {
 async function fetchSustainabilityAndUpdate() {
     try {
         const res = await fetch(`${CONFIG.BASE_URL}/api/v1/sustainability`);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
 
-        document.getElementById('kpi-sus-score').textContent = data.sustainability_score.toFixed(0);
-        document.getElementById('kpi-sus-carbon').textContent = data.carbon_footprint_kg_co2.toFixed(1) + ' kg';
-        document.getElementById('kpi-sus-finance').textContent = '$ ' + data.financial_loss_usd.toFixed(2);
-        document.getElementById('kpi-sus-wasted').textContent = data.energy_wasted_kwh.toFixed(1) + ' kWh';
+        setKpi('kpi-sus-score', formatNumber(data.sustainability_score));
+        setKpi('kpi-sus-carbon', formatKg(data.carbon_footprint_kg_co2));
+        setKpi('kpi-sus-finance', formatCurrency(data.financial_loss_usd));
+        setKpi('kpi-sus-wasted', formatKwh(data.energy_wasted_kwh));
 
         updateSustainabilityChart(data.visual_kpi_trend);
     } catch (e) { console.error("Sustainability fetch failed", e); }
@@ -457,173 +660,146 @@ async function fetchRecommendations() {
 }
 
 // --- 5. Chart Renderers ---
+// Colours follow the active theme: charts read the same CSS variables as the page, and
+// `$applyTheme` re-colours each chart's datasets when the theme is toggled.
 function updateWaterChart(data) {
-    const ctx = document.getElementById('waterChart').getContext('2d');
-    const colors = getThemeColors();
-
-    // Guarantee Panning by using high-precision timestamps as labels
-    virtualTimeCounter++;
-    const labels = data.map((d, i) => {
-        const time = new Date(d.timestamp);
-        // Add virtual offset to labels to force Chart.js to treat them as new
-        const displayTime = time.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-        return `${displayTime}-${i + virtualTimeCounter}`; // Unique and sequential
-    }).slice(-CHART_HISTORY_LIMIT);
-
-    const values = data.map(d => d.utilization_percentage).slice(-CHART_HISTORY_LIMIT);
+    const canvas = document.getElementById('waterChart');
+    if (!canvas) return;
+    const series = aggregateByTimestamp(data);
 
     if (waterChartInstance) {
-        waterChartInstance.data.labels = labels;
-        waterChartInstance.data.datasets[0].data = values;
-        waterChartInstance.update('none'); // Update without jumping
+        waterChartInstance.data.labels = series.labels;
+        waterChartInstance.data.datasets[0].data = series.values;
+        waterChartInstance.update('none');
         return;
     }
 
-    waterChartInstance = new Chart(ctx, {
+    const colors = getThemeColors();
+    waterChartInstance = new Chart(canvas.getContext('2d'), {
         type: 'line',
         data: {
-            labels: labels,
+            labels: series.labels,
             datasets: [{
-                label: 'Flow Rate (GPM)',
-                data: values,
-                borderColor: colors.accent_green || '#66bb6a',
-                backgroundColor: 'rgba(102, 187, 106, 0.05)',
+                label: 'Average water utilization (%)',
+                data: series.values,
+                borderColor: colors.accent_green,
+                backgroundColor: withAlpha(colors.accent_green, 0.12),
                 fill: true,
-                tension: 0.4,
-                pointRadius: 0,
+                tension: 0.35,
+                pointRadius: 3,
+                pointHoverRadius: 5,
                 borderWidth: 2
             }]
         },
         options: {
             responsive: true,
             maintainAspectRatio: false,
-            animation: false, // Disable animations to avoid "jumping"
-            scales: {
-                y: {
-                    beginAtZero: true,
-                    grid: { color: colors.grid, drawBorder: false },
-                    ticks: { color: colors.text_secondary, font: { size: 10 } }
-                },
-                x: {
-                    grid: { display: false },
-                    ticks: { color: colors.text_secondary, font: { size: 10 }, maxRotation: 0 }
-                }
-            },
+            animation: false,
+            scales: baseScales(colors, { percent: true }),
             plugins: {
-                legend: { display: false }
+                legend: { display: false },
+                tooltip: { callbacks: { label: ctx => `${formatNumber(ctx.parsed.y, 1)}% average utilization` } }
             }
         }
     });
+    waterChartInstance.$applyTheme = (chart, c) => {
+        const ds = chart.data.datasets[0];
+        ds.borderColor = c.accent_green;
+        ds.backgroundColor = withAlpha(c.accent_green, 0.12);
+    };
 }
 
 function updateElectricityChart(data) {
-    const ctx = document.getElementById('electricityChart').getContext('2d');
-    const colors = getThemeColors();
-    // Ensure labels are unique
-    const labels = data.map((d, i) => {
-        const time = new Date(d.timestamp);
-        const displayTime = time.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-        return `${displayTime}-${i + virtualTimeCounter}`;
-    }).slice(-CHART_HISTORY_LIMIT);
-
-    const values = data.map(d => d.utilization_percentage).slice(-CHART_HISTORY_LIMIT);
+    const canvas = document.getElementById('electricityChart');
+    if (!canvas) return;
+    const series = aggregateByTimestamp(data);
 
     if (electricityChartInstance) {
-        electricityChartInstance.data.labels = labels;
-        electricityChartInstance.data.datasets[0].data = values;
+        electricityChartInstance.data.labels = series.labels;
+        electricityChartInstance.data.datasets[0].data = series.values;
         electricityChartInstance.update('none');
         return;
     }
 
-    electricityChartInstance = new Chart(ctx, {
+    const colors = getThemeColors();
+    electricityChartInstance = new Chart(canvas.getContext('2d'), {
         type: 'bar',
         data: {
-            labels: labels,
+            labels: series.labels,
             datasets: [{
-                label: 'Power Load (kW)',
-                data: values,
-                backgroundColor: colors.accent_purple || '#9c27b0',
-                borderRadius: 4
+                label: 'Average energy utilization (%)',
+                data: series.values,
+                backgroundColor: colors.accent_purple,
+                borderRadius: 4,
+                maxBarThickness: 36
             }]
         },
         options: {
             responsive: true,
             maintainAspectRatio: false,
-            animation: { duration: 800, easing: 'linear' },
-            scales: {
-                y: {
-                    beginAtZero: true,
-                    grid: { color: colors.grid, drawBorder: false },
-                    ticks: { color: colors.text_secondary }
-                },
-                x: {
-                    grid: { display: false },
-                    ticks: { color: colors.text_secondary }
-                }
-            },
+            animation: false,
+            scales: baseScales(colors, { percent: true }),
             plugins: {
-                legend: { display: false }
+                legend: { display: false },
+                tooltip: { callbacks: { label: ctx => `${formatNumber(ctx.parsed.y, 1)}% average utilization` } }
             }
         }
     });
+    electricityChartInstance.$applyTheme = (chart, c) => {
+        chart.data.datasets[0].backgroundColor = c.accent_purple;
+    };
 }
 
 function updateLatencyChart(metrics) {
-    const ctx = document.getElementById('latencyChart');
-    if (!ctx) return;
-    const colors = getThemeColors();
-
-    // Group metrics by timestamp to show cross-resource traffic
-    const crossMetrics = metrics.slice(0, 15).reverse();
-    const labels = crossMetrics.map(m => new Date(m.timestamp).toLocaleTimeString([], { second: '2-digit' }));
-    const values = crossMetrics.map(m => m.utilization_percentage);
+    const canvas = document.getElementById('latencyChart');
+    if (!canvas) return;
+    const series = aggregateByTimestamp(metrics);
 
     if (latencyChartInstance) {
-        latencyChartInstance.data.labels = labels.map((l, i) => `${l}-${i + virtualTimeCounter}`);
-        latencyChartInstance.data.datasets[0].data = values;
+        latencyChartInstance.data.labels = series.labels;
+        latencyChartInstance.data.datasets[0].data = series.values;
         latencyChartInstance.update('none');
         return;
     }
 
-    latencyChartInstance = new Chart(ctx, {
+    const colors = getThemeColors();
+    latencyChartInstance = new Chart(canvas.getContext('2d'), {
         type: 'line',
         data: {
-            labels: labels,
+            labels: series.labels,
             datasets: [{
-                label: 'Global Network Traffic (Gbps)',
-                data: values,
-                borderColor: colors.accent_blue || '#2196f3',
-                backgroundColor: 'rgba(33, 150, 243, 0.1)',
+                label: 'Average utilization, all resources (%)',
+                data: series.values,
+                borderColor: colors.accent_blue,
+                backgroundColor: withAlpha(colors.accent_blue, 0.12),
                 fill: true,
-                tension: 0.4,
-                pointRadius: 2
+                tension: 0.35,
+                pointRadius: 3,
+                pointHoverRadius: 5,
+                borderWidth: 2
             }]
         },
         options: {
             responsive: true,
             maintainAspectRatio: false,
-            animation: { duration: 800, easing: 'linear' },
-            scales: {
-                y: {
-                    beginAtZero: true,
-                    grid: { color: colors.grid, drawBorder: false },
-                    ticks: { color: colors.text_secondary }
-                },
-                x: {
-                    grid: { display: false },
-                    ticks: { color: colors.text_secondary }
-                }
-            },
+            animation: false,
+            scales: baseScales(colors, { percent: true }),
             plugins: {
-                legend: { display: false }
+                legend: { display: false },
+                tooltip: { callbacks: { label: ctx => `${formatNumber(ctx.parsed.y, 1)}% average utilization` } }
             }
         }
     });
+    latencyChartInstance.$applyTheme = (chart, c) => {
+        const ds = chart.data.datasets[0];
+        ds.borderColor = c.accent_blue;
+        ds.backgroundColor = withAlpha(c.accent_blue, 0.12);
+    };
 }
 
 function updateSustainabilityChart(trendData) {
-    const ctx = document.getElementById('sustainabilityChart').getContext('2d');
-    const colors = getThemeColors();
+    const canvas = document.getElementById('sustainabilityChart');
+    if (!canvas || !trendData) return;
 
     if (sustainabilityChartInstance) {
         sustainabilityChartInstance.data.labels = trendData.labels;
@@ -633,7 +809,8 @@ function updateSustainabilityChart(trendData) {
         return;
     }
 
-    sustainabilityChartInstance = new Chart(ctx, {
+    const colors = getThemeColors();
+    sustainabilityChartInstance = new Chart(canvas.getContext('2d'), {
         type: 'line',
         data: {
             labels: trendData.labels,
@@ -642,14 +819,18 @@ function updateSustainabilityChart(trendData) {
                     label: 'Unmanaged (kWh)',
                     data: trendData.before_ai_kwh,
                     borderColor: colors.red,
-                    borderDash: [5, 5],
+                    borderDash: [6, 4],
+                    borderWidth: 2,
+                    pointRadius: 3,
                     tension: 0.4
                 },
                 {
                     label: 'AI-Optimized (kWh)',
                     data: trendData.after_ai_kwh,
                     borderColor: colors.green,
-                    backgroundColor: 'rgba(63, 185, 80, 0.1)',
+                    backgroundColor: withAlpha(colors.green, 0.12),
+                    borderWidth: 2,
+                    pointRadius: 3,
                     fill: true,
                     tension: 0.4
                 }
@@ -658,12 +839,18 @@ function updateSustainabilityChart(trendData) {
         options: {
             responsive: true,
             maintainAspectRatio: false,
-            scales: {
-                y: { beginAtZero: true, grid: { color: colors.grid } },
-                x: { grid: { display: false } }
+            scales: baseScales(colors, { yFormatter: value => formatNumber(value) }),
+            plugins: {
+                legend: { position: 'bottom', labels: { color: colors.text, usePointStyle: true, boxWidth: 8, font: { size: 12 } } },
+                tooltip: { callbacks: { label: ctx => `${ctx.dataset.label}: ${formatNumber(ctx.parsed.y, 1)} kWh` } }
             }
         }
     });
+    sustainabilityChartInstance.$applyTheme = (chart, c) => {
+        chart.data.datasets[0].borderColor = c.red;
+        chart.data.datasets[1].borderColor = c.green;
+        chart.data.datasets[1].backgroundColor = withAlpha(c.green, 0.12);
+    };
 }
 
 function renderAnomaliesTable(anomalies) {
@@ -687,48 +874,92 @@ function renderAnomaliesTable(anomalies) {
 }
 
 // --- 6. Vision API Integration ---
-async function initCamera(video, fallback) {
-    console.log("Initializing camera with relaxed constraints...");
+let cameraStream = null;
+let cameraStarting = false;
 
-    // Robust constraints - prioritize connection over quality if needed
-    const constraints = [
-        { video: { width: { ideal: 640 }, height: { ideal: 480 } } },
-        { video: true }, // Absolute fallback constraint
-    ];
+const CAMERA_MESSAGES = {
+    unsupported: ['Camera not available', 'This browser cannot reach a camera here. Camera access needs a modern browser on HTTPS or localhost.'],
+    denied: ['Camera access blocked', 'Allow camera permission for this site in your browser settings, then reopen this page.'],
+    missing: ['No camera found', 'Connect a camera to use live waste scanning.'],
+    busy: ['Camera is in use', 'Close other apps that are using the camera, then reopen this page.'],
+    unknown: ['Camera unavailable', 'The camera could not be started.']
+};
+
+function classifyCameraError(err) {
+    const name = err && err.name;
+    if (name === 'NotAllowedError' || name === 'PermissionDeniedError' || name === 'SecurityError') return 'denied';
+    if (name === 'NotFoundError' || name === 'DevicesNotFoundError') return 'missing';
+    if (name === 'NotReadableError' || name === 'TrackStartError' || name === 'AbortError') return 'busy';
+    return 'unknown';
+}
+
+function setScanEnabled(enabled, reason = '') {
+    const btn = document.getElementById('scan-waste-btn');
+    if (!btn) return;
+    btn.disabled = !enabled;
+    btn.title = enabled ? '' : reason;
+}
+
+function showCameraEmpty(kind) {
+    const [title, hint] = CAMERA_MESSAGES[kind] || CAMERA_MESSAGES.unknown;
+    const video = document.getElementById('webcam-video');
+    if (video) video.style.display = 'none';
+    setText('camera-empty-title', title);
+    setText('camera-empty-hint', hint);
+    const empty = document.getElementById('camera-empty-state');
+    if (empty) empty.hidden = false;
+    setScanEnabled(false, title);
+}
+
+function stopCamera() {
+    if (cameraStream) cameraStream.getTracks().forEach(track => track.stop());
+    cameraStream = null;
+    const video = document.getElementById('webcam-video');
+    if (video) video.srcObject = null;
+    setScanEnabled(false, 'Waiting for the camera');
+}
+
+async function initCamera(video) {
+    if (cameraStarting) return;
+    if (cameraStream && cameraStream.active) return;  // already running
 
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-        console.error("Camera API not supported in this browser.");
-        showCameraFallback(video, fallback);
+        showCameraEmpty('unsupported');
         return;
     }
 
-    for (const config of constraints) {
-        try {
-            const stream = await navigator.mediaDevices.getUserMedia(config);
-            video.srcObject = stream;
-            // Use oncanplay to be safe
-            video.oncanplay = () => {
-                video.play().catch(e => console.warn("Auto-play blocked, wait for user:", e));
-                console.log("Camera stream active with config:", config);
-            };
-            video.style.display = 'block';
-            fallback.style.display = 'none';
-            return; // Success!
-        } catch (err) {
-            console.warn(`Camera attempt with ${JSON.stringify(config)} failed:`, err);
+    cameraStarting = true;
+    // Robust constraints - prioritize connection over quality if needed
+    const constraints = [
+        { video: { width: { ideal: 640 }, height: { ideal: 480 } } },
+        { video: true }  // absolute fallback
+    ];
+
+    let lastError = null;
+    try {
+        for (const config of constraints) {
+            try {
+                cameraStream = await navigator.mediaDevices.getUserMedia(config);
+                if (activePageId() !== 'waste') {  // the user already left this page
+                    stopCamera();
+                    return;
+                }
+                video.srcObject = cameraStream;
+                video.onloadedmetadata = () => video.play().catch(e => console.warn("Auto-play blocked:", e));
+                video.style.display = 'block';
+                const empty = document.getElementById('camera-empty-state');
+                if (empty) empty.hidden = true;
+                setScanEnabled(true);
+                return;
+            } catch (err) {
+                lastError = err;
+                console.warn(`Camera attempt with ${JSON.stringify(config)} failed:`, err);
+                if (classifyCameraError(err) === 'denied') break;  // retrying will not help
+            }
         }
-    }
-
-    // If all attempts fail
-    showCameraFallback(video, fallback);
-}
-
-function showCameraFallback(video, fallback) {
-    if (video) video.style.display = 'none';
-    if (fallback) {
-        fallback.style.display = 'block';
-        // Generic Placeholder instead of Forest Image if requested
-        fallback.src = 'https://via.placeholder.com/640x480/f0f7f4/3d5a4d?text=Camera+Unavailable';
+        showCameraEmpty(classifyCameraError(lastError));
+    } finally {
+        cameraStarting = false;
     }
 }
 
@@ -780,7 +1011,7 @@ function renderAlerts(alerts) {
                     h('div', { style: 'display: flex; gap: 8px; align-items: center; margin-bottom: 0.5rem;' },
                         h('span', { class: 'badge', style: `background: ${priorityColor}1a; color: ${priorityColor}; border: 1px solid ${priorityColor}4d;` }, String(alert.priority)),
                         h('span', { class: 'text-secondary', style: 'font-size: 0.75rem;' },
-                            `${alert.resource_type} • ${new Date(alert.timestamp).toLocaleTimeString()}`)),
+                            `${alert.resource_type} • ${parseApiDate(alert.timestamp).toLocaleTimeString()}`)),
                     h('h3', { style: 'margin: 0.5rem 0;' }, String(alert.title)),
                     h('p', { class: 'text-secondary', style: 'font-size: 0.85rem; line-height: 1.4;' }, String(alert.reason))),
                 h('button', {
@@ -833,7 +1064,7 @@ function renderRewards(rewards) {
                 h('div', {},
                     h('p', { style: 'font-size: 0.85rem; font-weight: 500;' }, String(r.action_description)),
                     h('p', { style: 'font-size: 0.7rem; color: var(--text-secondary);' },
-                        `${new Date(r.timestamp).toLocaleDateString()} • ${r.impact_category}`)),
+                        `${parseApiDate(r.timestamp).toLocaleDateString()} • ${r.impact_category}`)),
                 h('div', { class: 'text-green', style: 'font-weight: bold;' }, `+${r.points_awarded}`)));
         container.appendChild(item);
     });
@@ -899,67 +1130,83 @@ document.addEventListener('DOMContentLoaded', () => {
     new BackgroundAnimation();
     initVideoDemos();
 
-    // Initial camera setup if starting on waste page
-    const lastPage = localStorage.getItem('lastPage') || 'water';
-    if (lastPage === 'waste') {
-        const video = document.getElementById('webcam-video');
-        const fallback = document.getElementById('fallback-img');
-        if (video && fallback) initCamera(video, fallback);
-    }
+    // Every poller is single-flight: a slow response is never overlapped by the next tick.
+    pollers.stream = singleFlight(fetchStreamAndUpdateDashboard);
+    pollers.logistics = singleFlight(fetchLogisticsAndUpdate);
+    pollers.sustainability = singleFlight(fetchSustainabilityAndUpdate);
+    pollers.recommendations = singleFlight(fetchRecommendations);
+    pollers.alerts = singleFlight(fetchAlerts);
+    pollers.rewards = singleFlight(fetchRewards);
+    pollers.water = singleFlight(fetchWaterInsights);
+    pollers.energy = singleFlight(fetchEnergyInsights);
 
-    fetchStreamAndUpdateDashboard();
-    fetchSustainabilityAndUpdate();
-    fetchLogisticsAndUpdate();
-    fetchRecommendations();
+    const lastPage = storageGet('lastPage') || 'water';
+    pollers.stream();
+    pollers.sustainability();
+    pollers.logistics();
+    pollers.recommendations();
 
-    // Restore last page
+    // Restore last page (also starts the camera when that page is the waste page)
     showPage(lastPage);
 
     // Event Listeners inside DOMContentLoaded
     const scanBtn = document.getElementById('scan-waste-btn');
     if (scanBtn) {
-        console.log("Scan button found and listener attached");
+        const showScanError = message => {
+            const name = document.getElementById('ai-class-name');
+            name.textContent = 'Scan failed';
+            name.classList.replace('text-blue', 'text-red');
+            setText('ai-class-conf', 'Confidence: --');
+            setText('ai-suggestion-text', message);
+        };
+
         scanBtn.addEventListener('click', async () => {
-            console.log("Scan button clicked");
+            if (scanBtn.disabled) return;
             const video = document.getElementById('webcam-video');
-            const fallback = document.getElementById('fallback-img');
             const canvas = document.getElementById('snapped-canvas');
 
             scanBtn.disabled = true;
             scanBtn.textContent = 'Analyzing...';
 
-            const source = (video.style.display !== 'none') ? video : fallback;
-            canvas.width = 400; canvas.height = 300;
-            canvas.getContext('2d').drawImage(source, 0, 0, 400, 300);
-            const b64 = canvas.toDataURL('image/jpeg');
-
             try {
-                console.log("Sending vision analysis request...");
+                if (!video || !video.videoWidth) {
+                    throw new Error('The camera is not ready yet. Allow camera access, wait for the preview, then try again.');
+                }
+                canvas.width = 400; canvas.height = 300;
+                canvas.getContext('2d').drawImage(video, 0, 0, 400, 300);
+                const b64 = canvas.toDataURL('image/jpeg');
+
                 const res = await fetch(`${CONFIG.BASE_URL}/api/v1/vision/analyze`, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ image_data: b64 })
                 });
-                console.log("Vision response status:", res.status);
-                const data = await res.json();
-                if (!res.ok) throw new Error(data.detail || "Vision analysis failed");
-                console.log("Vision analysis successful:", data.category);
+                let data = null;
+                try { data = await res.json(); } catch (parseError) { /* non-JSON error body */ }
+                if (!res.ok) {
+                    const detail = data && typeof data.detail === 'string' ? data.detail : `HTTP ${res.status}`;
+                    throw new Error(`Vision analysis failed (${detail}).`);
+                }
 
-                document.getElementById('ai-class-name').textContent = data.category;
-                document.getElementById('ai-class-conf').textContent = (data.confidence * 100).toFixed(1) + '%';
-                document.getElementById('ai-suggestion-text').textContent = data.suggestion;
+                const name = document.getElementById('ai-class-name');
+                name.textContent = String(data.category);
+                name.classList.replace('text-red', 'text-blue');
+                setText('ai-class-conf', `Confidence: ${formatPercent(safeNumber(data.confidence) * 100, 1)}`);
+                setText('ai-suggestion-text', String(data.suggestion));
 
                 const list = document.getElementById('ai-features-list');
                 list.replaceChildren();
-                data.salient_features.forEach(f => {
-                    const li = document.createElement('li'); li.textContent = f; list.appendChild(li);
+                (Array.isArray(data.salient_features) ? data.salient_features : []).forEach(f => {
+                    const li = document.createElement('li'); li.textContent = String(f); list.appendChild(li);
                 });
             } catch (e) {
                 console.error("Vision Analyze failed", e);
-                alert("Vision analysis failed: " + e.message + "\n\nTry refreshing (F5) or using Chrome/Edge.");
+                showScanError(e instanceof Error ? e.message : 'Vision analysis failed.');
             } finally {
-                scanBtn.disabled = false;
+                // Always leave the button usable again while the camera is running.
                 scanBtn.textContent = 'Scan Object';
+                const cameraRunning = Boolean(cameraStream && cameraStream.active);
+                setScanEnabled(cameraRunning, 'Waiting for the camera');
             }
         });
     }
@@ -996,12 +1243,16 @@ document.addEventListener('DOMContentLoaded', () => {
     if (sidebarResetBtn) sidebarResetBtn.addEventListener('click', resetDemo);
 
     setInterval(() => {
-        fetchStreamAndUpdateDashboard();
-        fetchLogisticsAndUpdate();
-        fetchSustainabilityAndUpdate();
-        fetchRecommendations();
-        fetchAlerts();
-        fetchRewards();
+        pollers.stream();
+        pollers.logistics();
+        pollers.sustainability();
+        pollers.recommendations();
+        pollers.alerts();
+        pollers.rewards();
+        // Page-specific endpoints are only polled while their page is open.
+        const page = activePageId();
+        if (page === 'water') pollers.water();
+        if (page === 'electricity') pollers.energy();
     }, 2000); // Polling faster for "real-time" feel
 
     // Set Ready Status
