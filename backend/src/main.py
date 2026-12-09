@@ -31,23 +31,36 @@ async def favicon():
 @app.on_event("startup")
 def on_startup():
     init_db()
-    
+
+    # First run only: give the dashboard usable history. No-op if data already exists.
+    from src.services.simulation import ensure_initial_data
+    db = SessionLocal()
+    try:
+        ensure_initial_data(db)
+    finally:
+        db.close()
+
     # Auto-wire the Alerting / ML Scoring Daemon
     from src.services.alerting import start_alerting_engine
     start_alerting_engine()
 
     # Start a background generator for "Live Demo" feel
-    from src.services.simulation import generate_simulation_data
+    from src.services.simulation import generate_live_tick
+    from src import settings
+    import logging
     import threading
     import time
     def live_generator():
         while True:
             db = SessionLocal()
             try:
-                generate_simulation_data(db, days=0, data_points_per_day=5) # Generates 5 new points
+                generate_live_tick(db)  # one new reading per resource/region
+            except Exception:
+                # Never let one failed tick kill the generator thread silently.
+                logging.getLogger("simulation").exception("Live generator tick failed")
             finally:
                 db.close()
-            time.sleep(5)
+            time.sleep(settings.LIVE_GENERATOR_INTERVAL_SECONDS)
     
     threading.Thread(target=live_generator, daemon=True).start()
 
