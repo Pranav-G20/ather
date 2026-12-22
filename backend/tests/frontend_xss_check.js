@@ -300,10 +300,10 @@ async function scenarioThemes(browser) {
     // charts follow the theme
     const colors = await page.evaluate(() => {
       const css = getComputedStyle(document.documentElement); const v = n => css.getPropertyValue(n).trim();
-      return { want: { tick: v('--text-secondary'), text: v('--text-primary'), grid: v('--chart-grid'), blue: v('--accent-blue'), green: v('--accent-green'), purple: v('--accent-purple'), red: v('--accent-red') },
+      return { want: { tick: v('--text-secondary'), text: v('--text-primary'), grid: v('--chart-grid'), blue: v('--accent-blue'), green: v('--accent-green'), amber: v('--accent-amber'), red: v('--accent-red') },
                got: { tick: waterChartInstance.options.scales.y.ticks.color, xtick: waterChartInstance.options.scales.x.ticks.color, grid: waterChartInstance.options.scales.y.grid.color,
                       waterLine: waterChartInstance.data.datasets[0].borderColor, bars: electricityChartInstance.data.datasets[0].backgroundColor,
-                      line: latencyChartInstance.data.datasets[0].borderColor,
+                      line: latencyChartInstance.data.datasets[0].borderColor, energyLine: latencyChartInstance.data.datasets[1].borderColor,
                       legend: sustainabilityChartInstance.options.plugins.legend.labels.color,
                       unmanaged: sustainabilityChartInstance.data.datasets[0].borderColor, optimized: sustainabilityChartInstance.data.datasets[1].borderColor,
                       defaultColor: Chart.defaults.color } };
@@ -311,7 +311,7 @@ async function scenarioThemes(browser) {
     const { want, got } = colors;
     check(got.tick === want.tick && got.xtick === want.tick, `${theme}: chart ticks ${got.tick}/${got.xtick} != ${want.tick}`);
     check(got.grid === want.grid, `${theme}: chart grid ${got.grid} != ${want.grid}`);
-    check(got.waterLine === want.green && got.bars === want.purple && got.line === want.blue, `${theme}: dataset colours do not follow the theme`);
+    check(got.waterLine === want.blue && got.bars === want.amber && got.line === want.blue && got.energyLine === want.amber, `${theme}: dataset colours do not follow the theme`);
     check(got.legend === want.text && got.defaultColor === want.text, `${theme}: legend/default text ${got.legend}/${got.defaultColor} != ${want.text}`);
     check(got.unmanaged === want.red && got.optimized === want.green && got.unmanaged, `${theme}: sustainability lines ${got.unmanaged}/${got.optimized}`);
     if (theme === 'dark') {
@@ -430,6 +430,44 @@ async function scenarioScanFlow(browser) {
   await context.close();
 }
 
+// Navigation, region table, honest connection status, keyboard focus after resolving, and no sideways scroll.
+async function scenarioShell(browser) {
+  let down = false;
+  const alertsLeft = [{ id: 1, priority: 'High', title: 'A', reason: 'r', resource_type: 'Water', timestamp: NOW },
+                      { id: 2, priority: 'Low', title: 'B', reason: 'r', resource_type: 'Energy', timestamp: NOW }];
+  const api = { ...KPI_API, '/api/v1/alerts': () => alertsLeft,
+    '/api/v1/stream': () => (down ? { status: 'active' } : KPI_API['/api/v1/stream']()) };  // no metrics -> the poll fails
+  const { page, context } = await newPage(browser, { api, viewport: { width: 375, height: 812 } });
+  await page.goto(base() + '/', { waitUntil: 'load' });
+  await page.waitForTimeout(1200);
+  check(await page.evaluate(() => activePageId()) === 'overview', 'first visit must open the Overview');
+  const rows = await page.evaluate(() => [...document.querySelectorAll('#regionTableBody tr')].map(r => r.textContent));
+  // latest values (i = 4): water 48 (+5 in B), energy 56; region A has two energy warnings, C one critical water reading
+  check(JSON.stringify(rows) === JSON.stringify(['A48%56%2 of 10', 'B53%56%0 of 10', 'C48%56%1 of 10']), `region table is wrong: ${JSON.stringify(rows)}`);
+  for (const id of ['water', 'electricity', 'waste', 'sustainability', 'alerts', 'overview']) {
+    await page.click(`[data-page="${id}"]`);
+    const s = await page.evaluate(() => ({ page: activePageId(), title: document.getElementById('page-title').textContent,
+      current: document.querySelector('[aria-current]').dataset.page, label: document.querySelector('.nav-item.active span').textContent,
+      overflow: document.documentElement.scrollWidth - window.innerWidth }));
+    check(s.page === id && s.current === id && s.title === s.label, `navigation to ${id} is wrong: ${JSON.stringify(s)}`);
+    check(s.overflow <= 0, `${id} scrolls sideways on a phone by ${s.overflow}px`);
+  }
+  check(/^Live, updated/.test(await page.textContent('#status-text')), 'status should say Live while polling works');
+  down = true;
+  await page.waitForTimeout(2300);
+  check(/Connection lost/.test(await page.textContent('#status-text')), 'status must say the connection is lost when polling fails');
+
+  await page.click('[data-page="alerts"]');
+  await page.focus('#alerts-container button');
+  await page.waitForTimeout(2300);
+  check(await page.evaluate(() => document.activeElement.getAttribute('aria-label')) === 'Resolve: A', 'polling must not steal focus from the Resolve button');
+  alertsLeft.shift();
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(500);
+  check(await page.evaluate(() => document.activeElement.getAttribute('aria-label')) === 'Resolve: B', 'after resolving, focus must move to the next alert');
+  await context.close();
+}
+
 async function scenarioEmptyStates(browser) {
   const { page, context } = await newPage(browser, { api: { ...XSS_API, '/api/v1/logistics': () => EMPTY_LOGISTICS, '/api/v1/stream': () => ({ status: 'active', summary: {}, live_alerts: [], metrics: [] }),
     '/api/v1/cognitive/recommendations': () => [], '/api/v1/alerts': () => [] } });
@@ -468,6 +506,7 @@ async function scenarioEmptyStates(browser) {
     await scenarioCameraEmptyStates(browser);
     await scenarioScanFlow(browser);
     await scenarioEmptyStates(browser);
+    await scenarioShell(browser);
   } finally {
     await browser.close(); server.close();
   }

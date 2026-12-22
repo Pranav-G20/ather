@@ -4,323 +4,293 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>AI Resource Intelligence | Executive Dashboard</title>
+    <title>Aether Intelligence | Resource dashboard</title>
+    <link rel="stylesheet" href="assets/fonts/instrument-sans/font.css">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     <link rel="stylesheet" href="style.css">
     <!-- Chart.js -->
     <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
 </head>
 
 <body>
-    <canvas id="bg-canvas"></canvas>
     <div class="app-container">
-        <!-- Sidebar Navigation -->
         <aside class="sidebar">
-            <div class="logo">
-                <i class="fas fa-brain"></i>
-                <span>Aether Intelligence</span>
-            </div>
-            <nav class="nav-links">
-                <a class="nav-item active" onclick="showPage('overview')">
-                    <i class="fas fa-chart-line"></i><span>Overview</span>
-                </a>
-                <a class="nav-item" onclick="showPage('water')">
-                    <i class="fas fa-tint"></i><span>Water Intelligence</span>
-                </a>
-                <a class="nav-item" onclick="showPage('electricity')">
-                    <i class="fas fa-bolt"></i><span>Energy Analytics</span>
-                </a>
-                <a class="nav-item" onclick="showPage('waste')">
-                    <i class="fas fa-recycle"></i><span>Waste Logistics</span>
-                </a>
-                <a class="nav-item" onclick="showPage('sustainability')">
-                    <i class="fas fa-leaf"></i><span>Sustainability Impact</span>
-                </a>
-                <a class="nav-item" onclick="showPage('alerts')">
-                    <i class="fas fa-bell"></i><span>Alert Center <span class="badge" id="alert-count"
-                            style="display: none;">0</span></span>
-                </a>
+            <div class="logo">Aether Intelligence</div>
+            <nav class="nav-links" aria-label="Sections">
+                <button type="button" class="nav-item active" data-page="overview">
+                    <i class="fas fa-chart-line" aria-hidden="true"></i><span>Overview</span>
+                </button>
+                <button type="button" class="nav-item" data-page="water">
+                    <i class="fas fa-tint" aria-hidden="true"></i><span>Water</span>
+                </button>
+                <button type="button" class="nav-item" data-page="electricity">
+                    <i class="fas fa-bolt" aria-hidden="true"></i><span>Energy</span>
+                </button>
+                <button type="button" class="nav-item" data-page="waste">
+                    <i class="fas fa-recycle" aria-hidden="true"></i><span>Waste</span>
+                </button>
+                <button type="button" class="nav-item" data-page="sustainability">
+                    <i class="fas fa-leaf" aria-hidden="true"></i><span>Impact</span>
+                </button>
+                <button type="button" class="nav-item" data-page="alerts">
+                    <i class="fas fa-bell" aria-hidden="true"></i><span>Alerts</span>
+                    <b class="nav-count" id="alert-count" style="display: none;">0</b>
+                </button>
             </nav>
-
-            <div class="glass-card" style="margin: 1rem; padding: 0.8rem; border: 1px solid rgba(63, 185, 80, 0.3);">
-                <div style="display: flex; gap: 8px; align-items: center;">
-                    <i class="fas fa-award text-green"></i>
-                    <span style="font-size: 0.75rem; color: var(--text-secondary);">Sustainability Reward</span>
-                </div>
-                <div style="font-size: 1.2rem; font-weight: bold; margin-top: 4px;" id="total-points">0 pts</div>
-            </div>
-
-            <div style="margin-top: auto; padding-top: 1rem; border-top: 1px solid var(--border-color);">
-                <div class="nav-item" id="theme-btn">
-                    <i class="fas fa-moon"></i><span id="theme-text">Dark Mode</span>
-                </div>
-                <div class="nav-item" id="sidebar-reset-btn" style="color: var(--accent-red);">
-                    <i class="fas fa-power-off"></i><span>Reset Platform</span>
-                </div>
-                <!-- App Status Indicator -->
-                <div
-                    style="margin-top: 1rem; padding: 0.5rem; background: rgba(88,166,255,0.1); border-radius: 6px; font-size: 0.7rem; border: 1px solid var(--border-color);">
-                    <div style="display: flex; align-items: center; gap: 6px;">
-                        <span id="status-dot"
-                            style="width: 8px; height: 8px; border-radius: 50%; background: #58a6ff;"></span>
-                        <span id="status-text" style="color: var(--text-secondary);">Initializing...</span>
-                    </div>
-                </div>
-            </div>
+            <button type="button" class="nav-item theme-switch" id="theme-btn">
+                <i class="fas fa-moon" aria-hidden="true"></i><span id="theme-text">Dark Mode</span>
+            </button>
         </aside>
 
-        <!-- Main Content Area -->
         <main class="main-content">
             <header class="dashboard-header">
                 <div>
-                    <h1 id="page-title">Executive Overview</h1>
-                    <p class="text-secondary" id="page-subtitle">Real-time resource orchestration and AI optimization
-                        metrics.</p>
+                    <h1 id="page-title" tabindex="-1">Overview</h1>
+                    <p class="text-secondary" id="page-subtitle">Water, energy and waste across all regions.</p>
                 </div>
                 <div class="header-actions">
-                    <input type="text" class="search-bar" placeholder="Search insights...">
-                    <button class="btn glass-card" id="regen-sim-data" style="padding: 8px 16px;">
-                        <i class="fas fa-sync-alt"></i> Run AI Simulation
-                    </button>
-                    <button class="btn glass-card" id="demo-reset-btn"
-                        style="padding: 8px 16px; border: 1px solid var(--accent-red); color: var(--accent-red);">
-                        <i class="fas fa-undo"></i> Reset Demo
-                    </button>
+                    <p class="status" id="status" data-state="pending">
+                        <span id="status-dot" class="status-dot"></span>
+                        <span id="status-text">Connecting</span>
+                    </p>
+                    <button type="button" class="btn" id="regen-sim-data">Run AI Simulation</button>
+                    <button type="button" class="btn btn-danger" id="demo-reset-btn">Reset Demo</button>
                 </div>
             </header>
 
-            <!-- --- OVERVIEW PAGE --- -->
+            <!-- --- OVERVIEW --- -->
             <section id="overview" class="page-view active">
-                <div class="kpi-grid">
-                    <div class="glass-card"
-                        style="display: flex; flex-direction: column; align-items: center; text-align: center;">
-                        <span class="kpi-badge badge-blue" aria-hidden="true"><i class="fa-solid fa-droplet"></i></span>
-                        <h3 class="text-secondary" style="font-size: 0.9rem;">Water Resource Health</h3>
-                        <p class="kpi-value text-blue" id="kpi-health" style="margin: 0;">--</p>
+                <div class="glass-card readings">
+                    <div class="reading">
+                        <h3>Water health</h3>
+                        <p class="kpi-value" id="kpi-health">--</p>
+                        <p class="kpi-caption" id="kpi-health-note">Readings within normal limits</p>
                     </div>
-                    <div class="glass-card"
-                        style="display: flex; flex-direction: column; align-items: center; text-align: center;">
-                        <span class="kpi-badge badge-purple" aria-hidden="true"><i class="fa-solid fa-bolt"></i></span>
-                        <h3 class="text-secondary" style="font-size: 0.9rem;">Energy Grid Health</h3>
-                        <p class="kpi-value text-purple" id="kpi-latency" style="margin: 0;">--</p>
+                    <div class="reading">
+                        <h3>Energy health</h3>
+                        <p class="kpi-value" id="kpi-latency">--</p>
+                        <p class="kpi-caption" id="kpi-latency-note">Readings within normal limits</p>
                     </div>
-                    <div class="glass-card"
-                        style="display: flex; flex-direction: column; align-items: center; text-align: center;">
-                        <span class="kpi-badge badge-green" aria-hidden="true"><i class="fa-solid fa-recycle"></i></span>
-                        <h3 class="text-secondary" style="font-size: 0.9rem;">Average Bin Fill</h3>
-                        <p class="kpi-value text-green" id="kpi-resources" style="margin: 0;">--</p>
+                    <div class="reading">
+                        <h3>Average bin fill</h3>
+                        <p class="kpi-value" id="kpi-resources">--</p>
+                        <p class="kpi-caption" id="kpi-resources-note">Scan waste to register a bin</p>
                     </div>
-                    <div class="glass-card"
-                        style="display: flex; flex-direction: column; align-items: center; text-align: center;">
-                        <span class="kpi-badge badge-green" aria-hidden="true"><i class="fa-solid fa-leaf"></i></span>
-                        <h3 class="text-secondary" style="font-size: 0.9rem;">Sustainability Index</h3>
-                        <p class="kpi-value text-green" id="kpi-sus-score" style="margin: 0;">--</p>
+                    <div class="reading">
+                        <h3>Sustainability score</h3>
+                        <p class="kpi-value" id="kpi-sus-score">--</p>
+                        <p class="kpi-caption">Out of 100, last 7 days</p>
                     </div>
                 </div>
 
-                <div style="display: grid; grid-template-columns: 2fr 1fr; gap: 1.5rem;">
+                <div class="split split-wide">
                     <div class="glass-card">
                         <h3>Average Resource Utilization</h3>
-                        <div style="height: 300px;"><canvas id="latencyChart"></canvas></div>
+                        <div class="chart chart-tall"><canvas id="latencyChart" role="img"
+                                aria-label="Line chart of average water and energy utilization over time"></canvas></div>
                     </div>
                     <div class="glass-card">
-                        <h3>Recent Anomalies</h3>
-                        <div id="metricsTableBody" style="font-size: 0.85rem; max-height: 300px; overflow-y: auto;">
-                            <!-- Table mapping -->
-                        </div>
+                        <h3>Recent anomalies</h3>
+                        <div id="metricsTableBody" class="rows rows-scroll" tabindex="0" role="region"
+                            aria-label="Recent anomalies"></div>
+                    </div>
+                </div>
+
+                <div class="glass-card">
+                    <h3>Latest reading by region</h3>
+                    <div class="table-wrap">
+                        <table class="data-table">
+                            <thead>
+                                <tr>
+                                    <th scope="col">Region</th>
+                                    <th scope="col">Water utilization</th>
+                                    <th scope="col">Energy utilization</th>
+                                    <th scope="col" class="num">Flagged readings</th>
+                                </tr>
+                            </thead>
+                            <tbody id="regionTableBody">
+                                <tr class="table-empty"><td colspan="4">Waiting for readings.</td></tr>
+                            </tbody>
+                        </table>
                     </div>
                 </div>
             </section>
 
-            <!-- --- WATER INTELLIGENCE PAGE --- -->
+            <!-- --- WATER --- -->
             <section id="water" class="page-view">
-                <div class="kpi-grid">
-                    <div class="glass-card">
-                        <h3 class="text-secondary">Current Water Utilization</h3>
-                        <p class="kpi-value text-blue" id="kpi-water-avg">--</p>
+                <div class="glass-card readings">
+                    <div class="reading">
+                        <h3>Current utilization</h3>
+                        <p class="kpi-value" id="kpi-water-avg">--</p>
                         <p class="kpi-caption" id="kpi-water-avg-note">Average across regions, latest reading</p>
                     </div>
-                    <div class="glass-card">
-                        <h3 class="text-secondary">Leak Confidence</h3>
-                        <p class="kpi-value text-green" id="kpi-water-conf">--</p>
+                    <div class="reading">
+                        <h3>Leak confidence</h3>
+                        <p class="kpi-value" id="kpi-water-conf">--</p>
                         <p class="kpi-caption" id="kpi-water-conf-note">From the water anomaly model</p>
                     </div>
                 </div>
-                <div class="glass-card" style="margin-top: 1.5rem;">
-                    <h3>Water Utilization Over Time</h3>
-                    <div style="height: 300px;"><canvas id="waterChart"></canvas></div>
+                <div class="glass-card">
+                    <h3>Water utilization over time</h3>
+                    <div class="chart"><canvas id="waterChart" role="img"
+                            aria-label="Line chart of average water utilization over time"></canvas></div>
                 </div>
-                <div class="glass-card" style="margin-top: 1.5rem;">
-                    <h3>AI Water Conservation Recommendations</h3>
-                    <div id="recommendations-container"
-                        style="display: flex; flex-direction: column; gap: 1rem; margin-top: 1rem;">
-                        <!-- Recommendations -->
+                <div class="split">
+                    <div class="glass-card">
+                        <h3>Ways to save water</h3>
+                        <div id="recommendations-container" class="rows"></div>
                     </div>
-                </div>
-
-                <div class="glass-card" style="margin-top: 1.5rem;">
-                    <h3>Water Leakage Detection <span class="badge badge-sim">Illustrative simulation</span></h3>
-                    <div class="video-container sim-preview glass-card" role="button" tabindex="0"
-                        aria-label="Start the illustrative water leakage animation">
-                        <div class="video-overlay">
-                            <i class="fas fa-play"
-                                style="font-size: 2.5rem; opacity: 0.9;"></i>
-                            <p style="font-weight: 600;">Click to start the simulation</p>
-                            <p class="sim-note">Illustrative animation drawn in your browser. Not a live feed.</p>
+                    <div class="glass-card">
+                        <h3>How a leak looks <span class="badge badge-sim">Illustrative simulation</span></h3>
+                        <div class="video-container sim-preview" role="button" tabindex="0"
+                            aria-label="Play or stop the illustrative water leakage animation">
+                            <div class="video-overlay">
+                                <i class="fas fa-play" aria-hidden="true"></i>
+                                <p>Play the animation</p>
+                                <p class="sim-note">Drawn in your browser. Not a live feed.</p>
+                            </div>
+                            <canvas id="leakage-demo-canvas"></canvas>
                         </div>
-                        <canvas id="leakage-demo-canvas" style="width: 100%; height: 100%;"></canvas>
                     </div>
                 </div>
             </section>
 
-            <!-- --- ENERGY ANALYTICS PAGE --- -->
+            <!-- --- ENERGY --- -->
             <section id="electricity" class="page-view">
-                <div class="kpi-grid">
-                    <div class="glass-card">
-                        <h3 class="text-secondary">Phantom Waste (Recent)</h3>
-                        <p class="kpi-value text-red" id="kpi-elec-phantom">--</p>
+                <div class="glass-card readings">
+                    <div class="reading">
+                        <h3>Phantom load waste</h3>
+                        <p class="kpi-value" id="kpi-elec-phantom">--</p>
                         <p class="kpi-caption" id="kpi-elec-phantom-note">From the phantom load detector</p>
                     </div>
-                    <div class="glass-card">
-                        <h3 class="text-secondary">Off-Peak Efficiency</h3>
-                        <p class="kpi-value text-blue is-unavailable" id="kpi-elec-eff">Not measured</p>
+                    <div class="reading">
+                        <h3>Off-peak efficiency</h3>
+                        <p class="kpi-value is-unavailable" id="kpi-elec-eff">Not measured</p>
                         <p class="kpi-caption" id="kpi-elec-eff-note">No backend metric exists for this yet</p>
                     </div>
                 </div>
-                <div class="glass-card" style="margin-top: 1.5rem;">
-                    <h3>Energy Utilization Over Time</h3>
-                    <div style="height: 300px;"><canvas id="electricityChart"></canvas></div>
+                <div class="glass-card">
+                    <h3>Energy utilization over time</h3>
+                    <div class="chart"><canvas id="electricityChart" role="img"
+                            aria-label="Bar chart of average energy utilization over time"></canvas></div>
                 </div>
-
-                <div class="glass-card" style="margin-top: 1.5rem;">
-                    <h3>Phantom Load Identification <span class="badge badge-sim">Illustrative simulation</span></h3>
-                    <div class="video-container sim-preview glass-card" role="button" tabindex="0"
-                        aria-label="Start the illustrative phantom load animation">
+                <div class="glass-card">
+                    <h3>How a phantom load looks <span class="badge badge-sim">Illustrative simulation</span></h3>
+                    <div class="video-container sim-preview" role="button" tabindex="0"
+                        aria-label="Play or stop the illustrative phantom load animation">
                         <div class="video-overlay">
-                            <i class="fas fa-play" style="font-size: 2.5rem; opacity: 0.9;"></i>
-                            <p style="font-weight: 600;">Click to start the simulation</p>
-                            <p class="sim-note">Illustrative animation drawn in your browser. Not a live feed.</p>
+                            <i class="fas fa-play" aria-hidden="true"></i>
+                            <p>Play the animation</p>
+                            <p class="sim-note">Drawn in your browser. Not a live feed.</p>
                         </div>
-                        <canvas id="phantom-demo-canvas" style="width: 100%; height: 100%;"></canvas>
+                        <canvas id="phantom-demo-canvas"></canvas>
                     </div>
                 </div>
             </section>
 
-            <!-- --- WASTE LOGISTICS PAGE --- -->
+            <!-- --- WASTE --- -->
             <section id="waste" class="page-view">
-                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 1.5rem;">
+                <div class="split">
                     <div class="glass-card">
-                        <h3>Live Camera Waste Segregation</h3>
+                        <h3>Scan an item</h3>
                         <div class="camera-frame">
                             <video id="webcam-video" autoplay playsinline muted></video>
                             <img id="fallback-img" alt="" style="display: none;">
                             <canvas id="snapped-canvas" style="display: none;"></canvas>
                             <div id="camera-empty-state" class="empty-state camera-empty" role="status" hidden>
-                                <i class="fas fa-video-slash"></i>
+                                <i class="fas fa-video-slash" aria-hidden="true"></i>
                                 <p class="empty-title" id="camera-empty-title">Camera unavailable</p>
                                 <p class="empty-hint" id="camera-empty-hint">The camera could not be started.</p>
                             </div>
-                            <div class="camera-actions">
-                                <button id="scan-waste-btn" class="btn btn-overlay" disabled
-                                    title="Waiting for the camera">Scan Object</button>
-                            </div>
                         </div>
+                        <button type="button" id="scan-waste-btn" class="btn btn-primary btn-block" disabled
+                            title="Waiting for the camera">Scan Object</button>
                     </div>
-                    <div class="glass-card" id="ai-results-pane">
-                        <h3>AI Perception Result <span class="badge badge-sim">Simulated model</span></h3>
-                        <div style="margin-top: 1.5rem;">
-                            <h2 id="ai-class-name" class="text-blue">Awaiting scan...</h2>
-                            <p id="ai-class-conf" class="text-secondary">Confidence: --</p>
-                            <div style="margin-top: 1rem;">
-                                <h4>Key Features:</h4>
-                                <ul id="ai-features-list" style="margin-left: 1.25rem;">
-                                    <li class="text-secondary">Features appear after a scan.</li>
-                                </ul>
-                            </div>
-                            <div
-                                style="margin-top: 1rem; padding: 1rem; background: var(--surface-inset); border-left: 4px solid var(--accent-blue); border-radius: 0 8px 8px 0;">
-                                <p id="ai-suggestion-text">Point the camera at an object and press Scan Object.</p>
-                            </div>
-                        </div>
+                    <div class="glass-card" id="ai-results-pane" aria-live="polite">
+                        <h3>Scan result <span class="badge badge-sim">Simulated model</span></h3>
+                        <p id="ai-class-name" class="scan-name text-blue">Awaiting scan</p>
+                        <p id="ai-class-conf" class="text-secondary">Confidence: --</p>
+                        <p id="ai-suggestion-text" class="scan-advice">Point the camera at an object and press Scan Object.</p>
+                        <h4>Key features</h4>
+                        <ul id="ai-features-list">
+                            <li class="text-secondary">Features appear after a scan.</li>
+                        </ul>
                     </div>
                 </div>
 
-                <div class="glass-card" style="margin-top: 1.5rem;">
-                    <h3>Smart Fleet Logistics</h3>
-                    <div class="kpi-grid" style="margin-top: 1rem;">
-                        <div class="glass-card" style="padding: 1rem;">
-                            <p class="text-secondary">AI Efficiency Gain</p>
-                            <h2 id="kpi-route-efficiency" class="text-blue">--</h2>
-                        </div>
-                        <div class="glass-card" style="padding: 1rem;">
-                            <p class="text-secondary">Fuel Saved (Est)</p>
-                            <h2 id="kpi-route-ai-cost" class="text-green">--</h2>
-                        </div>
-                    </div>
-                    <table style="width: 100%; border-collapse: collapse; margin-top: 1rem;">
-                        <thead>
-                            <tr
-                                style="text-align: left; color: var(--text-secondary); border-bottom: 0.5px solid var(--border-color);">
-                                <th style="padding: 12px;">Region</th>
-                                <th>Category</th>
-                                <th>Fill Level</th>
-                                <th>Status</th>
-                            </tr>
-                        </thead>
-                        <tbody id="logisticsTableBody">
-                            <tr class="table-empty">
-                                <td colspan="4">No bins registered yet. Run a waste scan or reset the demo to add bins.</td>
-                            </tr>
-                        </tbody>
-                    </table>
-                </div>
-            </section>
-
-            <!-- --- SIMULATIONS REMOVED --- -->
-
-            <!-- Placeholder for other sections to reach parity with old dash functionality -->
-            <section id="sustainability" class="page-view">
                 <div class="glass-card">
-                    <h3>Sustainability Metrics</h3>
-                    <div class="kpi-grid">
-                        <div class="glass-card">
-                            <h4>Carbon Footprint</h4>
-                            <p id="kpi-sus-carbon" class="kpi-value">--</p>
+                    <h3>Bins and collection routes</h3>
+                    <div class="readings readings-inset">
+                        <div class="reading">
+                            <h4>Route efficiency gain</h4>
+                            <p id="kpi-route-efficiency" class="kpi-value">--</p>
                         </div>
-                        <div class="glass-card">
-                            <h4>Financial Waste</h4>
-                            <p id="kpi-sus-finance" class="kpi-value text-red">--</p>
-                        </div>
-                        <div class="glass-card">
-                            <h4>Energy Wasted</h4>
-                            <p id="kpi-sus-wasted" class="kpi-value">--</p>
+                        <div class="reading">
+                            <h4>Fuel saved, estimated</h4>
+                            <p id="kpi-route-ai-cost" class="kpi-value">--</p>
                         </div>
                     </div>
-                    <p class="kpi-caption" style="margin-bottom: 0.75rem;">Unmanaged vs AI-optimized energy waste is a modelled projection, not a measurement.</p>
-                    <div style="height: 300px;"><canvas id="sustainabilityChart"></canvas></div>
+                    <div class="table-wrap">
+                        <table class="data-table">
+                            <thead>
+                                <tr>
+                                    <th scope="col">Region</th>
+                                    <th scope="col">Category</th>
+                                    <th scope="col">Fill level</th>
+                                    <th scope="col">Status</th>
+                                </tr>
+                            </thead>
+                            <tbody id="logisticsTableBody">
+                                <tr class="table-empty">
+                                    <td colspan="4">No bins registered yet. Run a waste scan or reset the demo to add bins.</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
                 </div>
             </section>
 
-            <!-- --- ALERT CENTER PAGE --- -->
+            <!-- --- IMPACT --- -->
+            <section id="sustainability" class="page-view">
+                <div class="glass-card readings">
+                    <div class="reading">
+                        <h3>Energy wasted</h3>
+                        <p id="kpi-sus-wasted" class="kpi-value">--</p>
+                        <p class="kpi-caption">Phantom and critical loads, last 7 days</p>
+                    </div>
+                    <div class="reading">
+                        <h3>Cost of waste</h3>
+                        <p id="kpi-sus-finance" class="kpi-value">--</p>
+                        <p class="kpi-caption">Energy and water together</p>
+                    </div>
+                    <div class="reading">
+                        <h3>Carbon footprint</h3>
+                        <p id="kpi-sus-carbon" class="kpi-value">--</p>
+                        <p class="kpi-caption">CO2 from the wasted energy</p>
+                    </div>
+                </div>
+                <div class="glass-card">
+                    <h3>Energy waste, with and without AI</h3>
+                    <p class="kpi-caption">A modelled projection, not a measurement.</p>
+                    <div class="chart chart-tall"><canvas id="sustainabilityChart" role="img"
+                            aria-label="Line chart comparing projected energy waste with and without AI"></canvas></div>
+                </div>
+            </section>
+
+            <!-- --- ALERTS --- -->
             <section id="alerts" class="page-view">
-                <div style="display: grid; grid-template-columns: 2fr 1fr; gap: 1.5rem;">
-                    <div>
-                        <h2 class="text-secondary small-title">Active Intelligent Alerts</h2>
-                        <div id="alerts-container"
-                            style="display: flex; flex-direction: column; gap: 1rem; margin-top: 1rem;">
-                            <!-- Active Alerts -->
-                        </div>
+                <div class="split split-wide">
+                    <div class="glass-card">
+                        <h3>Active alerts</h3>
+                        <div id="alerts-container" class="rows"></div>
                     </div>
-                    <div>
-                        <h2 class="text-secondary small-title">Sustainability Rewards</h2>
-                        <div id="rewards-container" class="glass-card"
-                            style="padding: 1rem; margin-top: 1rem; max-height: 500px; overflow-y: auto;">
-                            <!-- Rewards Log -->
-                        </div>
+                    <div class="glass-card">
+                        <h3 class="title-row">Rewards <span id="total-points">0 pts</span></h3>
+                        <div id="rewards-container" class="rows rows-scroll" tabindex="0" role="region"
+                            aria-label="Rewards earned"></div>
                     </div>
                 </div>
             </section>
-
         </main>
     </div>
 

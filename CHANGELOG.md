@@ -13,11 +13,12 @@ First versioned release. It covers the whole project history, from the initial p
 - **Settings module:** environment-driven tunables with safe fallbacks for invalid values (`ANALYSIS_WINDOW_ROWS`, `INITIAL_DATA_DAYS`, `LIVE_GENERATOR_INTERVAL_SECONDS`).
 - **Health index:** mean health of the latest reading per resource type and region, clamped to 0–100.
 - **Test suite:** 72 pytest tests on temporary SQLite databases, plus a headless-browser check of the frontend (XSS safety, KPI rendering, both themes, camera failure handling, empty states). `requirements-dev.txt` keeps test dependencies out of production.
-- **Frontend:** light and dark themes with the choice remembered in the browser; empty states ("No bins yet", "No data yet", "Not measured"); inline messages for camera denial, a missing camera and scan failures; "Illustrative simulation" and "Simulated model" labels; Font Awesome icon badges on the KPI cards.
+- **Frontend:** light and dark themes with the choice remembered in the browser; empty states ("No bins yet", "No data yet", "Not measured"); inline messages for camera denial, a missing camera and scan failures; "Illustrative simulation" and "Simulated model" labels; a table of the latest reading by region; a connection status that shows the last update or a lost connection; layouts for tablet and phone.
 - **Docs:** `README.md` and this changelog.
 
 ### Changed
 
+- **Dashboard design:** flat panels, one colour per resource, and a locally served typeface replace the animated background and translucent cards.
 - **Docker:** the image now includes the frontend and serves it correctly. The healthcheck uses Python, since the slim image has no `curl`. SQLite lives in a named volume (`ather-data`), and a `.dockerignore` was added.
 - **Repository:** removed committed artefacts (`.DS_Store`, `__pycache__`, the SQLite database, editor and type-checker config) and added a `.gitignore`.
 - **Alerts:** ordered High, then Medium, then Low, with the newest first inside each level.
@@ -43,11 +44,11 @@ First versioned release. It covers the whole project history, from the initial p
 ### Removed
 
 - Unused `frontend/styles.css`.
+- The search box, which was not connected to anything, and the second reset button.
 - Raster KPI icons are no longer used (the files remain in `frontend/assets/`).
 
 ### Known limitations
 
-- No responsive layout, so the dashboard is not usable on phones.
 - No authentication, and CORS is open to all origins. Intended for local demos.
 - The waste scan result, water and energy animations and savings projection are simulations.
 - Off-Peak Efficiency has no backend metric.

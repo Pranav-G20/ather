@@ -112,11 +112,12 @@ The suite includes a headless-browser check of the frontend (XSS safety, KPI ren
 - All API text is rendered with `textContent`/DOM construction, never `innerHTML`.
 - Theme colours come from CSS variables, and charts read the same variables.
 - The page polls the API every 2 seconds, one request at a time per endpoint.
-- The layout targets desktop widths (about 1280px and up). A responsive layout is not implemented yet.
+- The layout adapts to desktop, tablet and phone. On phones the sections move to a bottom tab bar.
+- Colour has a fixed meaning: blue is water, amber is energy, green is healthy, red needs attention.
+- The Instrument Sans font is served locally (`frontend/assets/fonts/`, SIL Open Font License).
 
 ## Known limitations
 
-- No responsive layout, so the dashboard is not usable on phones.
 - Off-Peak Efficiency has no backend metric and shows "Not measured".
 - The waste scan result, water/energy animations and savings projection are simulated.
 - No authentication or authorisation.
