@@ -7,10 +7,7 @@
 window.onerror = function (msg, url, lineNo, columnNo, error) {
     if (url && url.includes('chrome-extension')) return; // Ignore extension noise
     console.error("APP CRASH:", msg, "at", url, ":", lineNo);
-    const statusText = document.getElementById('status-text');
-    const statusDot = document.getElementById('status-dot');
-    if (statusText) statusText.textContent = "Script Error";
-    if (statusDot) statusDot.style.background = "#ff7b72";
+    setStatus('down', 'Script error');
     return false;
 };
 
@@ -100,6 +97,22 @@ function setText(id, text) {
     if (el) el.textContent = text;
 }
 
+// state: 'live' | 'down' | 'pending' (colours live in style.css)
+function setStatus(state, text) {
+    const status = document.getElementById('status');
+    if (status) status.dataset.state = state;
+    setText('status-text', text);
+}
+
+// Lists are polled every 2 s. Rebuilding an unchanged list would drop keyboard focus and scroll position.
+const renderedData = {};
+function alreadyRendered(key, data) {
+    const signature = JSON.stringify(data);
+    if (renderedData[key] === signature) return true;
+    renderedData[key] = signature;
+    return false;
+}
+
 function activePageId() {
     const active = document.querySelector('.page-view.active');
     return active ? active.id : null;
@@ -118,41 +131,29 @@ function storageSet(key, value) {
 const ANOMALY_STATUSES = ['warning', 'critical'];
 
 // --- 1. View Management (SPA) ---
-function showPage(pageId) {
-    console.log("Showing page:", pageId);
+const PAGE_HEADERS = {
+    overview: ['Overview', 'Water, energy and waste across all regions.'],
+    water: ['Water', 'Utilization, likely leaks and ways to save.'],
+    electricity: ['Energy', 'Utilization and power drawn by idle devices.'],
+    waste: ['Waste', 'Sort an item with the camera and check bin levels.'],
+    sustainability: ['Impact', 'What wasted energy and water cost, in money and carbon.'],
+    alerts: ['Alerts', 'Resolve what needs attention, most urgent first.']
+};
 
-    const pages = document.querySelectorAll('.page-view');
-    const navItems = document.querySelectorAll('.nav-item');
+function showPage(requestedId) {
+    const pageId = PAGE_HEADERS[requestedId] ? requestedId : 'overview';  // e.g. a stale saved page
 
-    pages.forEach(p => p.classList.remove('active'));
-    navItems.forEach(n => n.classList.remove('active'));
-
-    const activePage = document.getElementById(pageId);
-    if (activePage) activePage.classList.add('active');
+    document.querySelectorAll('.page-view').forEach(p => p.classList.toggle('active', p.id === pageId));
+    document.querySelectorAll('.nav-item[data-page]').forEach(n => {
+        const current = n.dataset.page === pageId;
+        n.classList.toggle('active', current);
+        if (current) n.setAttribute('aria-current', 'page');
+        else n.removeAttribute('aria-current');
+    });
     storageSet('lastPage', pageId);
 
-    // Update nav item active state
-    navItems.forEach(n => {
-        const onclick = n.getAttribute('onclick');
-        if (onclick && onclick.includes(pageId)) {
-            n.classList.add('active');
-        }
-    });
-
-    // Update Header Text
-    const titles = {
-        'water': ['Water Intelligence', 'Leak detection, behavioral trends, and conservation engine.'],
-        'electricity': ['Energy Analytics', 'Phantom load disaggregation and efficiency projections.'],
-        'waste': ['Waste & Logistics', 'Computer Vision segregation and fleet route optimization.'],
-        'sustainability': ['Sustainability Impact', 'Carbon footprint, financial waste, and savings KPIs.'],
-        'simulations': ['Scientific Simulations', 'MATLAB-style mathematical models of infrastructure anomalies.'],
-        'alerts': ['Intelligent Alert Center', 'Prioritized anomalies with explainable AI reasoning and rewards.']
-    };
-
-    if (titles[pageId]) {
-        document.getElementById('page-title').textContent = titles[pageId][0];
-        document.getElementById('page-subtitle').textContent = titles[pageId][1];
-    }
+    setText('page-title', PAGE_HEADERS[pageId][0]);
+    setText('page-subtitle', PAGE_HEADERS[pageId][1]);
 
     // Camera only runs while the Waste page is open (privacy: no stray camera light).
     if (pageId === 'waste') {
@@ -166,8 +167,9 @@ function showPage(pageId) {
     if (pageId === 'water' && pollers.water) pollers.water();
     if (pageId === 'electricity' && pollers.energy) pollers.energy();
 
-    // Responsive: scroll to top on change
+    // Desktop scrolls the content pane, phones scroll the window.
     document.querySelector('.main-content').scrollTop = 0;
+    window.scrollTo(0, 0);
 }
 
 // --- 0. Global State & Initialization ---
@@ -208,12 +210,6 @@ function toggleTheme() {
 applyTheme(readSavedTheme());
 if (themeBtn) themeBtn.addEventListener('click', toggleTheme);
 
-// Check if recommendations exist, otherwise init
-const container = document.getElementById('recommendations-container');
-if (container && container.children.length === 0) {
-    fetchRecommendations();
-}
-
 // Chart colours come from the CSS variables, so charts and page always share one palette.
 function getThemeColors() {
     const css = getComputedStyle(root);
@@ -223,7 +219,7 @@ function getThemeColors() {
         text_secondary: v('--text-secondary'),
         accent_blue: v('--accent-blue'),
         accent_green: v('--accent-green'),
-        accent_purple: v('--accent-purple'),
+        accent_amber: v('--accent-amber'),
         red: v('--accent-red'),
         green: v('--accent-green'),
         grid: v('--chart-grid')
@@ -238,7 +234,7 @@ function withAlpha(color, alpha) {
 }
 
 function baseScales(colors, { percent = false, yFormatter = null } = {}) {
-    const yTicks = { color: colors.text_secondary, font: { size: 11 } };
+    const yTicks = { color: colors.text_secondary, font: { size: 12 }, precision: 0, maxTicksLimit: 6 };
     if (percent) yTicks.callback = value => `${value}%`;
     else if (yFormatter) yTicks.callback = yFormatter;
     return {
@@ -251,7 +247,7 @@ function baseScales(colors, { percent = false, yFormatter = null } = {}) {
         },
         x: {
             grid: { display: false },
-            ticks: { color: colors.text_secondary, font: { size: 11 }, maxRotation: 0, autoSkip: true, maxTicksLimit: 6 }
+            ticks: { color: colors.text_secondary, font: { size: 12 }, maxRotation: 0, autoSkip: true, maxTicksLimit: 6 }
         }
     };
 }
@@ -271,6 +267,7 @@ function updateChartThemes() {
     if (typeof Chart === 'undefined') return;
     const colors = getThemeColors();
     Chart.defaults.color = colors.text;
+    Chart.defaults.font.family = getComputedStyle(document.body).fontFamily;
     [sustainabilityChartInstance, waterChartInstance, electricityChartInstance, latencyChartInstance].forEach(chart => {
         if (!chart) return;
         applyChartTheme(chart, colors);
@@ -278,123 +275,11 @@ function updateChartThemes() {
     });
 }
 
-// --- 2. Advanced UI Effects (Antigravity Style) ---
-// Decorative leaves/orbs must never sit between the reader and the text: light shapes on the light
-// theme, deep greens on the dark theme, and low opacity in both, so text contrast stays above AA.
-const PARTICLE_PALETTES = {
-    light: ['#a5d6a7', '#c8e6c9', '#e8f5e9', '#80cbc4', '#b2dfdb'],
-    dark: ['#1b5e20', '#14532d', '#0f4d3a', '#1e6b4f', '#12402a']
-};
-
-class BackgroundAnimation {
-    constructor() {
-        this.canvas = document.getElementById('bg-canvas');
-        if (!this.canvas) return;
-        this.ctx = this.canvas.getContext('2d');
-        this.particles = [];
-        this.orbs = [];
-        this.resize();
-        window.addEventListener('resize', () => this.resize());
-        this.init();
-        this.animate();
-    }
-
-    resize() {
-        this.canvas.width = window.innerWidth;
-        this.canvas.height = window.innerHeight;
-    }
-
-    init() {
-        // Rich, dynamic sustainability theme - Lighter & More Visible
-        const leafCount = 50;
-        const orbCount = 10;
-        const paletteSize = PARTICLE_PALETTES.light.length;
-
-        for (let i = 0; i < leafCount; i++) {
-            this.particles.push({
-                x: Math.random() * this.canvas.width,
-                y: Math.random() * this.canvas.height,
-                radius: Math.random() * 8 + 3, // Slightly larger
-                ci: Math.floor(Math.random() * paletteSize),
-                dx: (Math.random() - 0.5) * 0.8,
-                dy: Math.random() * 0.5 + 0.2,
-                angle: Math.random() * Math.PI * 2,
-                spin: (Math.random() - 0.5) * 0.05,
-                opacity: Math.random() * 0.3 + 0.25
-            });
-        }
-
-        // Add energy orbs
-        for (let i = 0; i < orbCount; i++) {
-            this.orbs.push({
-                x: Math.random() * this.canvas.width,
-                y: Math.random() * this.canvas.height,
-                radius: Math.random() * 150 + 80, // Larger orbs
-                dx: (Math.random() - 0.5) * 0.2,
-                dy: (Math.random() - 0.5) * 0.2,
-                ci: Math.floor(Math.random() * paletteSize)
-            });
-        }
-    }
-
-    animate() {
-        this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
-        const palette = PARTICLE_PALETTES[document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light'];
-
-        // Draw ambient energy orbs
-        this.orbs.forEach(orb => {
-            orb.x += orb.dx;
-            orb.y += orb.dy;
-
-            if (orb.x < 0 || orb.x > this.canvas.width) orb.dx *= -1;
-            if (orb.y < 0 || orb.y > this.canvas.height) orb.dy *= -1;
-
-            const gradient = this.ctx.createRadialGradient(orb.x, orb.y, 0, orb.x, orb.y, orb.radius);
-            gradient.addColorStop(0, palette[orb.ci] + '40');
-            gradient.addColorStop(1, 'transparent');
-
-            this.ctx.fillStyle = gradient;
-            this.ctx.beginPath();
-            this.ctx.arc(orb.x, orb.y, orb.radius, 0, Math.PI * 2);
-            this.ctx.fill();
-        });
-
-        // Draw leaves/particles
-        this.particles.forEach(p => {
-            p.x += p.dx + Math.sin(p.angle) * 0.5;
-            p.y += p.dy;
-            p.angle += p.spin;
-
-            if (p.y > this.canvas.height) {
-                p.y = -20;
-                p.x = Math.random() * this.canvas.width;
-            }
-            if (p.x > this.canvas.width + 20) p.x = -20;
-            if (p.x < -20) p.x = this.canvas.width + 20;
-
-            this.ctx.save();
-            this.ctx.globalAlpha = p.opacity;
-            this.ctx.translate(p.x, p.y);
-            this.ctx.rotate(p.angle);
-            this.ctx.beginPath();
-            // Leaf profile
-            this.ctx.moveTo(0, -p.radius);
-            this.ctx.quadraticCurveTo(p.radius, 0, 0, p.radius);
-            this.ctx.quadraticCurveTo(-p.radius, 0, 0, -p.radius);
-
-            this.ctx.fillStyle = palette[p.ci];
-            this.ctx.fill();
-            this.ctx.restore();
-        });
-        requestAnimationFrame(() => this.animate());
-    }
-}
-
 // --- 3. Illustrative simulations (canvas animations, not video or live feeds) ---
 function initVideoDemos() {
     const demos = [
-        { id: 'leakage-demo-canvas', color: '#58a6ff', label: 'Leak detected' },
-        { id: 'phantom-demo-canvas', color: '#ff8a80', label: 'Phantom load' }
+        { id: 'leakage-demo-canvas', color: '#6db6e6', label: 'Leak detected' },
+        { id: 'phantom-demo-canvas', color: '#e4ae58', label: 'Phantom load' }
     ];
 
     demos.forEach(demo => {
@@ -420,8 +305,8 @@ function initVideoDemos() {
             ctx.stroke();
 
             ctx.fillStyle = '#e8f5e9';
-            ctx.font = '12px Inter, sans-serif';
-            ctx.fillText(`ILLUSTRATIVE SIMULATION: ${demo.label} (not a live feed)`, 20, 30);
+            ctx.font = '13px "Instrument Sans", sans-serif';
+            ctx.fillText(`Illustrative simulation: ${demo.label}`, 20, 30);
 
             frame++;
             requestAnimationFrame(draw);
@@ -469,14 +354,64 @@ function aggregateByTimestamp(metrics, limit = CHART_HISTORY_LIMIT) {
         bucket.count += 1;
         buckets.set(key, bucket);
     });
-    const ordered = [...buckets.entries()]
+    const entries = [...buckets.entries()]
         .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-        .slice(-limit)
-        .map(([, bucket]) => bucket);
+        .slice(-limit);
+    const ordered = entries.map(([, bucket]) => bucket);
     return {
+        keys: entries.map(([key]) => key),
         labels: ordered.map(b => formatClock(b.timestamp)),
         values: ordered.map(b => b.sum / b.count)
     };
+}
+
+// Series values lined up with another series' timestamps; null (a gap) where there is no reading.
+function alignTo(keys, series) {
+    const byKey = new Map(series.keys.map((key, i) => [key, series.values[i]]));
+    return keys.map(key => (byKey.has(key) ? byKey.get(key) : null));
+}
+
+const isFlagged = m => ANOMALY_STATUSES.includes(m.health_status);
+
+function describeFlagged(rows) {
+    const flagged = rows.filter(isFlagged).length;
+    return flagged === 0 ? `None of ${rows.length} recent readings flagged` : `${flagged} of ${rows.length} recent readings flagged`;
+}
+
+// Fill width is clamped to the track; the number always shows the real value.
+function meter(value, className) {
+    const width = Math.min(100, Math.max(0, safeNumber(value)));
+    return h('div', { class: 'meter' },
+        h('b', {}, formatPercent(value)),
+        h('span', { class: 'meter-track' }, h('span', { class: `meter-fill ${className}`, style: `width: ${width}%;` })));
+}
+
+function renderRegions(metrics) {
+    const tbody = document.getElementById('regionTableBody');
+    if (!tbody || alreadyRendered('regions', metrics)) return;
+    const regions = new Map();
+    metrics.filter(m => isWater(m) || isEnergy(m)).forEach(m => {  // newest first, so the first hit is the latest
+        const name = String(m.region);
+        const row = regions.get(name) || { flagged: 0, total: 0 };
+        const type = isWater(m) ? 'water' : 'energy';
+        if (!row[type]) row[type] = m;
+        row.total += 1;
+        if (isFlagged(m)) row.flagged += 1;
+        regions.set(name, row);
+    });
+    if (regions.size === 0) {
+        tbody.replaceChildren(h('tr', { class: 'table-empty' }, h('td', { colspan: '4' }, 'No readings yet. Run the simulation to add some.')));
+        return;
+    }
+    const cell = (m, type) => h('td', {}, m
+        ? meter(m.utilization_percentage, isFlagged(m) ? 'meter-flagged' : `meter-${type}`)
+        : h('span', { class: 'text-secondary' }, 'No reading'));
+    tbody.replaceChildren(...[...regions.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([name, row]) =>
+        h('tr', {},
+            h('th', { scope: 'row' }, name),
+            cell(row.water, 'water'),
+            cell(row.energy, 'energy'),
+            h('td', { class: row.flagged ? 'num text-red' : 'num' }, `${row.flagged} of ${row.total}`))));
 }
 
 async function fetchStreamAndUpdateDashboard() {
@@ -490,7 +425,10 @@ async function fetchStreamAndUpdateDashboard() {
         const waterRows = metrics.filter(isWater);
         const energyRows = metrics.filter(isEnergy);
 
-        renderAnomaliesTable(metrics.filter(m => ANOMALY_STATUSES.includes(m.health_status)));
+        setStatus('live', `Live, updated ${new Date().toLocaleTimeString()}`);
+
+        renderAnomaliesTable(metrics.filter(isFlagged));
+        renderRegions(metrics);
         updateLatencyChart(metrics);
         updateWaterChart(waterRows);
         updateElectricityChart(energyRows);
@@ -499,16 +437,21 @@ async function fetchStreamAndUpdateDashboard() {
         const waterHealth = healthyShare(waterRows);
         if (waterHealth === null) setKpi('kpi-health', 'No water data', { unavailable: true });
         else setKpi('kpi-health', formatPercent(waterHealth));
+        setText('kpi-health-note', waterRows.length ? describeFlagged(waterRows) : 'Waiting for readings');
 
         const energyHealth = healthyShare(energyRows);
         if (energyHealth === null) setKpi('kpi-latency', 'No energy data', { unavailable: true });
         else setKpi('kpi-latency', formatPercent(energyHealth));
+        setText('kpi-latency-note', energyRows.length ? describeFlagged(energyRows) : 'Waiting for readings');
 
         // Water page: utilization of the most recent timestamp, averaged across regions.
         const waterSeries = aggregateByTimestamp(waterRows);
         if (waterSeries.values.length === 0) setKpi('kpi-water-avg', 'No water data', { unavailable: true });
         else setKpi('kpi-water-avg', formatPercent(waterSeries.values[waterSeries.values.length - 1]));
-    } catch (e) { console.error("Stream fetch failed", e); }
+    } catch (e) {
+        console.error("Stream fetch failed", e);
+        setStatus('down', 'Connection lost, retrying');
+    }
 }
 
 // Leak Confidence: the water model's own confidence for recently flagged anomalies.
@@ -553,7 +496,8 @@ async function fetchEnergyInsights() {
 
 function renderFleetEmpty() {
     const tbody = document.getElementById('logisticsTableBody');
-    if (!tbody) return;
+    if (!tbody || alreadyRendered('bins', [])) return;
+    setText('kpi-resources-note', 'Scan waste to register a bin');
     tbody.replaceChildren(
         h('tr', { class: 'table-empty' },
             h('td', { colspan: '4' }, 'No bins registered yet. Run a waste scan or reset the demo to add bins.')));
@@ -590,19 +534,21 @@ async function fetchLogisticsAndUpdate() {
         const averageFill = bins.reduce((sum, bin) => sum + safeNumber(bin.fill_level), 0) / bins.length;
         setKpi('kpi-resources', formatPercent(averageFill));
 
+        const pickups = bins.filter(bin => bin.requires_pickup).length;
+        setText('kpi-resources-note', `${bins.length} bin${bins.length === 1 ? '' : 's'}, ${pickups} need${pickups === 1 ? 's' : ''} pickup`);
+
+        if (alreadyRendered('bins', bins)) return;
         const tbody = document.getElementById('logisticsTableBody');
         tbody.replaceChildren();
         bins.forEach(bin => {
             const fill = safeNumber(bin.fill_level);
-            const tr = h('tr', { style: 'height: 50px;' },
-                h('td', { style: 'padding: 8px;' }, String(bin.region)),
+            const tr = h('tr', {},
+                h('th', { scope: 'row' }, String(bin.region)),
                 h('td', {}, String(bin.category)),
-                h('td', {},
-                    h('div', { style: 'width: 100px; height: 6px; background: var(--border-color); border-radius: 3px;' },
-                        h('div', { style: `width: ${fill}%; height: 100%; background: ${fill > 80 ? 'var(--accent-red)' : 'var(--accent-blue)'}; border-radius: 3px;` }))),
+                h('td', {}, meter(fill, fill > 80 ? 'meter-flagged' : '')),
                 h('td', {}, bin.requires_pickup
-                    ? h('span', { class: 'text-red' }, 'DISPATCH')
-                    : h('span', { class: 'text-green' }, 'STABLE')));
+                    ? h('span', { class: 'state text-red' }, 'Needs pickup')
+                    : h('span', { class: 'state text-green' }, 'OK')));
             tbody.appendChild(tr);
         });
     } catch (e) { console.error("Logistics fetch failed", e); }
@@ -641,21 +587,17 @@ async function fetchRecommendations() {
         const container = document.getElementById('recommendations-container');
         if (!container || !Array.isArray(data)) return;
 
+        if (alreadyRendered('recommendations', data)) return;
         if (data.length === 0) {
-            container.replaceChildren(
-                h('div', { class: 'glass-card', style: 'flex: 1; text-align: center; color: var(--text-secondary);' },
-                    h('p', { style: 'font-size: 0.85rem;' }, 'No recommendations yet.')));
+            container.replaceChildren(h('p', { class: 'row row-note' }, 'No recommendations yet.'));
             return;
         }
 
         container.replaceChildren(...data.map(rec =>
-            h('div', { class: 'glass-card', style: 'flex: 1;' },
-                h('div', { style: 'display: flex; gap: 10px; align-items: flex-start;' },
-                    h('i', { class: 'fas fa-lightbulb text-purple' }),
-                    h('div', {},
-                        h('h4', { style: 'font-size: 0.9rem;' }, String(rec.content)),
-                        h('p', { style: 'font-size: 0.75rem; color: var(--text-secondary); margin-top: 4px;' },
-                            `${String(rec.nudge_category)} • ${describePeerComparison(rec.peer_benchmark_comparison)}`))))));
+            h('div', { class: 'glass-card' },
+                h('p', { class: 'row-title' }, String(rec.content)),
+                h('p', { class: 'row-note' },
+                    `${String(rec.nudge_category)}, ${describePeerComparison(rec.peer_benchmark_comparison)}`))));
     } catch (e) { console.error("Recommendations fetch failed", e); }
 }
 
@@ -682,11 +624,12 @@ function updateWaterChart(data) {
             datasets: [{
                 label: 'Average water utilization (%)',
                 data: series.values,
-                borderColor: colors.accent_green,
-                backgroundColor: withAlpha(colors.accent_green, 0.12),
+                borderColor: colors.accent_blue,
+                backgroundColor: withAlpha(colors.accent_blue, 0.12),
                 fill: true,
                 tension: 0.35,
-                pointRadius: 3,
+                pointRadius: 0,
+                pointHitRadius: 12,
                 pointHoverRadius: 5,
                 borderWidth: 2
             }]
@@ -704,8 +647,8 @@ function updateWaterChart(data) {
     });
     waterChartInstance.$applyTheme = (chart, c) => {
         const ds = chart.data.datasets[0];
-        ds.borderColor = c.accent_green;
-        ds.backgroundColor = withAlpha(c.accent_green, 0.12);
+        ds.borderColor = c.accent_blue;
+        ds.backgroundColor = withAlpha(c.accent_blue, 0.12);
     };
 }
 
@@ -729,7 +672,7 @@ function updateElectricityChart(data) {
             datasets: [{
                 label: 'Average energy utilization (%)',
                 data: series.values,
-                backgroundColor: colors.accent_purple,
+                backgroundColor: colors.accent_amber,
                 borderRadius: 4,
                 maxBarThickness: 36
             }]
@@ -746,54 +689,50 @@ function updateElectricityChart(data) {
         }
     });
     electricityChartInstance.$applyTheme = (chart, c) => {
-        chart.data.datasets[0].backgroundColor = c.accent_purple;
+        chart.data.datasets[0].backgroundColor = c.accent_amber;
     };
 }
 
 function updateLatencyChart(metrics) {
     const canvas = document.getElementById('latencyChart');
     if (!canvas) return;
-    const series = aggregateByTimestamp(metrics);
+    const { keys, labels } = aggregateByTimestamp(metrics);
+    const water = alignTo(keys, aggregateByTimestamp(metrics.filter(isWater)));
+    const energy = alignTo(keys, aggregateByTimestamp(metrics.filter(isEnergy)));
 
     if (latencyChartInstance) {
-        latencyChartInstance.data.labels = series.labels;
-        latencyChartInstance.data.datasets[0].data = series.values;
+        latencyChartInstance.data.labels = labels;
+        latencyChartInstance.data.datasets[0].data = water;
+        latencyChartInstance.data.datasets[1].data = energy;
         latencyChartInstance.update('none');
         return;
     }
 
     const colors = getThemeColors();
+    const line = (label, data, color) => ({
+        label, data, borderColor: color, backgroundColor: color,
+        tension: 0.35, pointRadius: 0, pointHitRadius: 12, pointHoverRadius: 5, borderWidth: 2
+    });
     latencyChartInstance = new Chart(canvas.getContext('2d'), {
         type: 'line',
-        data: {
-            labels: series.labels,
-            datasets: [{
-                label: 'Average utilization, all resources (%)',
-                data: series.values,
-                borderColor: colors.accent_blue,
-                backgroundColor: withAlpha(colors.accent_blue, 0.12),
-                fill: true,
-                tension: 0.35,
-                pointRadius: 3,
-                pointHoverRadius: 5,
-                borderWidth: 2
-            }]
-        },
+        data: { labels, datasets: [line('Water', water, colors.accent_blue), line('Energy', energy, colors.accent_amber)] },
         options: {
             responsive: true,
             maintainAspectRatio: false,
             animation: false,
+            interaction: { mode: 'index', intersect: false },
             scales: baseScales(colors, { percent: true }),
             plugins: {
-                legend: { display: false },
-                tooltip: { callbacks: { label: ctx => `${formatNumber(ctx.parsed.y, 1)}% average utilization` } }
+                legend: { position: 'bottom', labels: { color: colors.text, usePointStyle: true, boxWidth: 8, boxHeight: 8, padding: 20, font: { size: 13 } } },
+                tooltip: { callbacks: { label: ctx => `${ctx.dataset.label}: ${formatNumber(ctx.parsed.y, 1)}% average utilization` } }
             }
         }
     });
     latencyChartInstance.$applyTheme = (chart, c) => {
-        const ds = chart.data.datasets[0];
-        ds.borderColor = c.accent_blue;
-        ds.backgroundColor = withAlpha(c.accent_blue, 0.12);
+        [c.accent_blue, c.accent_amber].forEach((color, i) => {
+            chart.data.datasets[i].borderColor = color;
+            chart.data.datasets[i].backgroundColor = color;
+        });
     };
 }
 
@@ -816,16 +755,17 @@ function updateSustainabilityChart(trendData) {
             labels: trendData.labels,
             datasets: [
                 {
-                    label: 'Unmanaged (kWh)',
+                    label: 'Without AI (kWh)',
                     data: trendData.before_ai_kwh,
                     borderColor: colors.red,
+                    backgroundColor: withAlpha(colors.red, 0.12),
                     borderDash: [6, 4],
                     borderWidth: 2,
                     pointRadius: 3,
                     tension: 0.4
                 },
                 {
-                    label: 'AI-Optimized (kWh)',
+                    label: 'With AI (kWh)',
                     data: trendData.after_ai_kwh,
                     borderColor: colors.green,
                     backgroundColor: withAlpha(colors.green, 0.12),
@@ -841,36 +781,39 @@ function updateSustainabilityChart(trendData) {
             maintainAspectRatio: false,
             scales: baseScales(colors, { yFormatter: value => formatNumber(value) }),
             plugins: {
-                legend: { position: 'bottom', labels: { color: colors.text, usePointStyle: true, boxWidth: 8, font: { size: 12 } } },
-                tooltip: { callbacks: { label: ctx => `${ctx.dataset.label}: ${formatNumber(ctx.parsed.y, 1)} kWh` } }
+                legend: { position: 'bottom', labels: { color: colors.text, usePointStyle: true, boxWidth: 8, boxHeight: 8, padding: 20, font: { size: 13 } } },
+                tooltip: { callbacks: { label: ctx => `${ctx.dataset.label.replace(' (kWh)', '')}: ${formatNumber(ctx.parsed.y, 1)} kWh` } }
             }
         }
     });
     sustainabilityChartInstance.$applyTheme = (chart, c) => {
         chart.data.datasets[0].borderColor = c.red;
+        chart.data.datasets[0].backgroundColor = withAlpha(c.red, 0.12);
         chart.data.datasets[1].borderColor = c.green;
         chart.data.datasets[1].backgroundColor = withAlpha(c.green, 0.12);
     };
 }
 
+const RESOURCE_NAMES = { water_usage: 'Water', energy: 'Energy' };
+const resourceName = type => (Object.hasOwn(RESOURCE_NAMES, type) ? RESOURCE_NAMES[type] : String(type));
+
 function renderAnomaliesTable(anomalies) {
+    if (alreadyRendered('anomalies', anomalies)) return;
     const container = document.getElementById('metricsTableBody');
-    container.replaceChildren();
 
     if (anomalies.length === 0) {
-        container.appendChild(h('p', { class: 'text-secondary', style: 'padding: 1rem;' }, 'No active anomalies detected.'));
+        container.replaceChildren(h('p', { class: 'row row-note' }, 'No active anomalies detected.'));
         return;
     }
 
-    anomalies.forEach(a => {
-        const item = h('div', { style: 'padding: 12px; border-bottom: 1px solid var(--border-color);' },
-            h('div', { style: 'display: flex; justify-content: space-between;' },
-                h('span', { class: 'text-blue', style: 'text-transform: capitalize;' }, `${a.resource_type} Anomaly`),
-                h('span', { class: 'text-red' }, String(a.health_status).toUpperCase())),
-            h('p', { style: 'font-size: 0.75rem; color: var(--text-secondary); margin-top: 4px;' },
-                `Detected in ${a.region} | Score: ${(100 - safeNumber(a.utilization_percentage)).toFixed(0)}`));
-        container.appendChild(item);
-    });
+    container.replaceChildren(...anomalies.map(a => {
+        const critical = a.health_status === 'critical';
+        return h('div', { class: 'row' },
+            h('div', { class: 'row-line' },
+                h('span', { class: 'row-title' }, `${resourceName(a.resource_type)}, ${a.region}`),
+                h('span', { class: `state ${critical ? 'text-red' : 'text-amber'}` }, critical ? 'Critical' : 'Warning')),
+            h('p', { class: 'row-note' }, `${formatPercent(a.utilization_percentage)} utilization at ${formatClock(a.timestamp)}`));
+    }));
 }
 
 // --- 6. Vision API Integration ---
@@ -992,35 +935,25 @@ function renderAlerts(alerts) {
     const container = document.getElementById('alerts-container');
     if (!container) return;
 
+    if (alreadyRendered('alerts', alerts)) return;
+
     if (alerts.length === 0) {
-        container.replaceChildren(
-            h('div', { class: 'glass-card', style: 'text-align: center; padding: 2rem;' },
-                h('i', { class: 'fas fa-check-circle text-green', style: 'font-size: 2rem; margin-bottom: 1rem;' }),
-                h('p', { class: 'text-secondary' }, 'No active alerts. Resource infrastructure is stable.')));
+        container.replaceChildren(h('p', { class: 'row row-note' }, 'No active alerts. Flagged readings are listed on the Overview page.'));
         return;
     }
 
-    container.replaceChildren();
-    alerts.forEach(alert => {
-        const priorityColor = alert.priority === 'High' ? 'var(--accent-red)' : (alert.priority === 'Medium' ? 'var(--accent-purple)' : 'var(--accent-blue)');
-
+    const priorityClass = { High: 'text-red', Medium: 'text-amber' };
+    container.replaceChildren(...alerts.map(alert => {
         const alertId = safeNumber(alert.id);
-        const card = h('div', { class: 'glass-card' },
-            h('div', { style: 'display: flex; justify-content: space-between; align-items: flex-start; gap: 1rem;' },
-                h('div', {},
-                    h('div', { style: 'display: flex; gap: 8px; align-items: center; margin-bottom: 0.5rem;' },
-                        h('span', { class: 'badge', style: `background: ${priorityColor}1a; color: ${priorityColor}; border: 1px solid ${priorityColor}4d;` }, String(alert.priority)),
-                        h('span', { class: 'text-secondary', style: 'font-size: 0.75rem;' },
-                            `${alert.resource_type} • ${parseApiDate(alert.timestamp).toLocaleTimeString()}`)),
-                    h('h3', { style: 'margin: 0.5rem 0;' }, String(alert.title)),
-                    h('p', { class: 'text-secondary', style: 'font-size: 0.85rem; line-height: 1.4;' }, String(alert.reason))),
-                h('button', {
-                    class: 'btn glass-card',
-                    style: 'border: 1px solid var(--accent-green); color: var(--accent-green); padding: 8px 16px; min-width: 100px;',
-                    onclick: () => resolveAlert(alertId),
-                }, h('i', { class: 'fas fa-tools' }), ' Resolve')));
-        container.appendChild(card);
-    });
+        return h('div', { class: 'row alert-row' },
+            h('div', {},
+                h('div', { class: 'alert-meta' },
+                    h('span', { class: `badge ${priorityClass[alert.priority] || 'text-blue'}` }, String(alert.priority)),
+                    h('span', {}, `${alert.resource_type}, ${parseApiDate(alert.timestamp).toLocaleTimeString()}`)),
+                h('p', { class: 'row-title' }, String(alert.title)),
+                h('p', { class: 'row-note' }, String(alert.reason))),
+            h('button', { type: 'button', class: 'btn', 'aria-label': `Resolve: ${alert.title}`, onclick: () => resolveAlert(alertId) }, 'Resolve'));
+    }));
 }
 
 async function resolveAlert(alertId) {
@@ -1028,9 +961,12 @@ async function resolveAlert(alertId) {
         const res = await fetch(`${CONFIG.BASE_URL}/api/v1/alerts/${alertId}/resolve`, { method: 'POST' });
         const data = await res.json();
         if (data.status === 'success') {
-            fetchAlerts();
             fetchRewards();
-            // Show toast or subtle notification?
+            await fetchAlerts();
+            // The pressed button is gone: move focus to the next alert, or the title when none are left.
+            if (activePageId() === 'alerts') {
+                (document.querySelector('#alerts-container button') || document.getElementById('page-title')).focus();
+            }
         }
     } catch (e) { console.error("Resolve failed", e); }
 }
@@ -1051,23 +987,18 @@ function renderRewards(rewards) {
     const container = document.getElementById('rewards-container');
     if (!container) return;
 
+    if (alreadyRendered('rewards', rewards)) return;
     if (rewards.length === 0) {
-        container.replaceChildren(
-            h('p', { class: 'text-secondary', style: 'font-size: 0.8rem;' }, 'No rewards earned yet. Acknowledge alerts to earn sustainability points.'));
+        container.replaceChildren(h('p', { class: 'row row-note' }, 'No rewards yet. Resolve an alert to earn points.'));
         return;
     }
 
-    container.replaceChildren();
-    rewards.forEach(r => {
-        const item = h('div', { style: 'padding: 10px 0; border-bottom: 1px solid var(--border-color);' },
-            h('div', { style: 'display: flex; justify-content: space-between; align-items: center;' },
-                h('div', {},
-                    h('p', { style: 'font-size: 0.85rem; font-weight: 500;' }, String(r.action_description)),
-                    h('p', { style: 'font-size: 0.7rem; color: var(--text-secondary);' },
-                        `${parseApiDate(r.timestamp).toLocaleDateString()} • ${r.impact_category}`)),
-                h('div', { class: 'text-green', style: 'font-weight: bold;' }, `+${r.points_awarded}`)));
-        container.appendChild(item);
-    });
+    container.replaceChildren(...rewards.map(r =>
+        h('div', { class: 'row' },
+            h('div', { class: 'row-line' },
+                h('span', { class: 'row-title' }, String(r.action_description)),
+                h('span', { class: 'state text-green' }, `+${r.points_awarded}`)),
+            h('p', { class: 'row-note' }, `${parseApiDate(r.timestamp).toLocaleDateString()}, ${r.impact_category}`))));
 }
 
 // --- 7. Initialization & Polling ---
@@ -1075,13 +1006,10 @@ function renderRewards(rewards) {
 
 async function resetDemo() {
     const btn = document.getElementById('demo-reset-btn');
-    const sidebarBtn = document.getElementById('sidebar-reset-btn');
 
     if (!confirm("Are you sure you want to reset the platform? This will wipe the database and re-seed with fresh demo data.")) return;
 
     btn.disabled = true;
-    sidebarBtn.style.opacity = '0.5';
-    sidebarBtn.style.pointerEvents = 'none';
 
     try {
         const res = await fetch(`${CONFIG.BASE_URL}/api/v1/demo/reset`, { method: 'POST' });
@@ -1095,39 +1023,15 @@ async function resetDemo() {
         alert("Failed to reset demo. Check console for details.");
     } finally {
         btn.disabled = false;
-        sidebarBtn.style.opacity = '1';
-        sidebarBtn.style.pointerEvents = 'auto';
     }
 }
 
 // Redundant listeners removed (consolidated inside DOMContentLoaded)
 
 document.addEventListener('DOMContentLoaded', () => {
-    // --- Touch Animation Logic ---
-    document.addEventListener('click', function (e) {
-        const target = e.target.closest('.btn, .nav-item, .glass-card');
-        if (!target) return;
+    document.querySelectorAll('.nav-item[data-page]').forEach(item =>
+        item.addEventListener('click', () => showPage(item.dataset.page)));
 
-        const circle = document.createElement('span');
-        const diameter = Math.max(target.clientWidth, target.clientHeight);
-        const radius = diameter / 2;
-
-        const rect = target.getBoundingClientRect();
-
-        circle.style.width = circle.style.height = `${diameter}px`;
-        circle.style.left = `${e.clientX - rect.left - radius}px`;
-        circle.style.top = `${e.clientY - rect.top - radius}px`;
-        circle.classList.add('ripple');
-
-        const ripple = target.querySelector('.ripple');
-        if (ripple) {
-            ripple.remove();
-        }
-
-        target.appendChild(circle);
-    });
-
-    new BackgroundAnimation();
     initVideoDemos();
 
     // Every poller is single-flight: a slow response is never overlapped by the next tick.
@@ -1140,11 +1044,13 @@ document.addEventListener('DOMContentLoaded', () => {
     pollers.water = singleFlight(fetchWaterInsights);
     pollers.energy = singleFlight(fetchEnergyInsights);
 
-    const lastPage = storageGet('lastPage') || 'water';
+    const lastPage = storageGet('lastPage') || 'overview';
     pollers.stream();
     pollers.sustainability();
     pollers.logistics();
     pollers.recommendations();
+    pollers.alerts();
+    pollers.rewards();
 
     // Restore last page (also starts the camera when that page is the waste page)
     showPage(lastPage);
@@ -1217,7 +1123,7 @@ document.addEventListener('DOMContentLoaded', () => {
         simBtn.addEventListener('click', async () => {
             console.log("Simulation button clicked");
             simBtn.disabled = true;
-            simBtn.textContent = 'Processing Simulation...';
+            simBtn.textContent = 'Running simulation';
             try {
                 console.log("Sending simulation trigger request...");
                 const res = await fetch(`${CONFIG.BASE_URL}/api/v1/simulate`, {
@@ -1232,15 +1138,14 @@ document.addEventListener('DOMContentLoaded', () => {
             } catch (e) {
                 console.error("Simulation failed", e);
                 alert("Simulation failed to trigger. Check console (F12).");
+                simBtn.textContent = 'Run AI Simulation';
                 simBtn.disabled = false;
             }
         });
     }
 
     const resetBtn = document.getElementById('demo-reset-btn');
-    const sidebarResetBtn = document.getElementById('sidebar-reset-btn');
     if (resetBtn) resetBtn.addEventListener('click', resetDemo);
-    if (sidebarResetBtn) sidebarResetBtn.addEventListener('click', resetDemo);
 
     setInterval(() => {
         pollers.stream();
@@ -1255,12 +1160,5 @@ document.addEventListener('DOMContentLoaded', () => {
         if (page === 'electricity') pollers.energy();
     }, 2000); // Polling faster for "real-time" feel
 
-    // Set Ready Status
-    const statusText = document.getElementById('status-text');
-    const statusDot = document.getElementById('status-dot');
-    if (statusText) {
-        statusText.textContent = "System Live";
-        statusDot.style.background = "#3fb950";
-    }
     console.log("App.js initialization complete.");
 });
