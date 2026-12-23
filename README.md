@@ -1,10 +1,59 @@
 # Aether Intelligence
 
-**AI-Driven Smart Resource Intelligence Platform** — a demo dashboard and API for monitoring water, energy and waste, spotting anomalies, and tracking sustainability.
+**AI-Driven Smart Resource Intelligence Platform**: a demo dashboard and API for monitoring water, energy and waste, spotting anomalies and tracking sustainability.
 
-The backend is FastAPI + SQLAlchemy (SQLite). The frontend is a dependency-free vanilla JS single page app, served by the backend at `/`.
+Built with FastAPI, SQLAlchemy (SQLite) and vanilla JavaScript. No frontend build step.
 
-> **Demo data.** On first start the platform generates synthetic history and keeps adding live readings. Some features (the waste-bin scan result, the water/energy animations, the savings projection) are simulations and are labelled as such in the UI.
+![Overview page in the light theme](docs/screenshots/overview-light.png)
+
+[Quick start](#quick-start) · [Screenshots](#screenshots) · [Features](#features) · [Configuration](#configuration) · [API](#api-overview) · [Changelog](CHANGELOG.md)
+
+> **Demo data.** On first start the platform generates synthetic history and keeps adding live readings. The waste scan result, the water and energy animations and the savings projection are simulations and are labelled as such in the UI.
+
+## Quick start
+
+### Docker (recommended)
+
+```bash
+docker compose up --build
+```
+
+Open <http://localhost:8000>. API docs are at <http://localhost:8000/docs>.
+
+The SQLite database lives in the `ather-data` named volume, so data survives restarts.
+
+### Local (without Docker)
+
+Requires Python 3.11+.
+
+```bash
+cd backend
+python -m venv .venv
+source .venv/bin/activate      # Windows: .venv\Scripts\activate
+pip install -r requirements-dev.txt
+uvicorn src.main:app --reload --port 8000
+```
+
+Open <http://localhost:8000>. The database is created at `backend/resource_intelligence.db` on first run (override with `DATABASE_URL`).
+
+Charts and icons load Chart.js and Font Awesome from CDNs, so the dashboard needs internet access in the browser.
+
+## Screenshots
+
+All screenshots use generated demo data.
+
+| Water | Energy |
+|---|---|
+| ![Water utilisation and leak confidence](docs/screenshots/water.png) | ![Energy utilisation and phantom load](docs/screenshots/energy.png) |
+
+| Sustainability impact | Dark theme |
+|---|---|
+| ![Wasted energy, cost, carbon and projection](docs/screenshots/impact.png) | ![Overview page in the dark theme](docs/screenshots/overview-dark.png) |
+
+<p align="center">
+  <img src="docs/screenshots/phone-overview.png" width="260" alt="Overview on a phone">
+  <img src="docs/screenshots/phone-water.png" width="260" alt="Water page on a phone">
+</p>
 
 ## Features
 
@@ -65,6 +114,9 @@ The purge is purely age-based, so imported or simulated rows older than `RETENTI
 
 ## API overview
 
+<details>
+<summary>Show all routes</summary>
+
 All routes are under `/api/v1`. Full interactive documentation is at `/docs`.
 
 | Prefix | Routes |
@@ -81,7 +133,12 @@ All routes are under `/api/v1`. Full interactive documentation is at `/docs`.
 
 > CORS is open (`*`) and there is no authentication. This is intended for local demos, not for exposing to the internet as is.
 
+</details>
+
 ## Project layout
+
+<details>
+<summary>Show project layout</summary>
 
 ```
 backend/
@@ -97,6 +154,8 @@ frontend/
   index.html  style.css  app.js
 docker-compose.yml
 ```
+
+</details>
 
 ## Testing
 
